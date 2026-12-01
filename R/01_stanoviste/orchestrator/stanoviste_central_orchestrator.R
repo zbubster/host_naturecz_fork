@@ -9,6 +9,54 @@
 #   - overi konzistenci dilcich vystupu,
 #   - spoji je do jednoho radku.
 
+# Připraví jedinou geometrii území a lokální VMB pro všechny jeho habitaty.
+stanoviste_site_data <- function(data, site_code) {
+  site <- dplyr::filter(data$site, SITECODE == site_code)
+  if (base::nrow(site) == 0L) base::stop("Neznámá lokalita: ", site_code)
+
+  crs <- if (base::is.null(data$vmb)) 5514 else sf::st_crs(data$vmb)
+  site <- sf::st_make_valid(sf::st_transform(site, crs))
+  if (base::nrow(site) > 1L) {
+    boundary <- sf::st_union(sf::st_geometry(site))
+    site <- site[1L, , drop = FALSE]
+    sf::st_geometry(site) <- boundary
+    site$SHAPE_AREA <- units::drop_units(sf::st_area(site))
+  }
+  data$site <- site
+
+  if (base::is.null(data$vmb) && !base::is.null(data$vmb_root)) {
+    old_wd <- base::setwd(data$vmb_root)
+    base::on.exit(base::setwd(old_wd), add = TRUE)
+    # Také na multisession workeru musí být dostupná roura původní load_vmb().
+    `%>%` <- magrittr::`%>%`
+    base::sys.source("R/00_config/make_wkt_site.R", envir = base::environment())
+    base::sys.source("R/00_config/load_vmb.R", envir = base::environment())
+    wkt <- make_wkt_site(site, buffer_m = 500)
+    vmb0 <- load_vmb(vmb_x = 0, wkt_filter = wkt)
+    data$vmb <- stanoviste_normalize_vmb(vmb0$vmb_shp_sjtsk_akt)
+  }
+  data
+}
+
+# Jediný přesný ořez pro kombinaci lokalita × habitat. Ponechá atributy VMB.
+stanoviste_vmb_target <- function(vmb, site_geom, hab_code) {
+  target <- dplyr::filter(vmb, HABITAT == hab_code)
+  if (base::nrow(target)) {
+    target <- sf::st_intersection(sf::st_make_valid(target), site_geom)
+    target <- target[sf::st_dimension(target) %in% 2L, , drop = FALSE]
+  }
+  if (base::nrow(target)) {
+    target <- sf::st_collection_extract(target, "POLYGON", warn = FALSE)
+  }
+  target |>
+    dplyr::mutate(
+      AREA_real = units::drop_units(sf::st_area(geometry)),
+      plo_bio_m2_site = STEJ_PR / 100 * AREA_real,
+      VMB_OBJECTID = OBJECTID
+    ) |>
+    dplyr::filter(AREA_real > 0)
+}
+
 stanoviste_eval <- function(
     hab_code,
     site_code,
@@ -34,6 +82,11 @@ stanoviste_eval <- function(
     )
   }
   
+  if (base::is.null(data$vmb) || base::nrow(data$site) != 1L ||
+      !base::isTRUE(sf::st_crs(data$site) == sf::st_crs(data$vmb))) {
+    data <- stanoviste_site_data(data, site_code)
+  }
+
   stanoviste_validate_inputs(
     hab_code = hab_code,
     site_code = site_code,
@@ -187,12 +240,16 @@ stanoviste_eval <- function(
   # 4. Klicove parametry - reprezentativni zaklad vysledku
   # ---------------------------------------------------------------------------
   
+  site_geom <- sf::st_geometry(data$site)
+  vmb_target <- stanoviste_vmb_target(data$vmb, site_geom, hab_code)
+
   klic <- run_component(
     "stanoviste_klic",
     stanoviste_klic(
       hab_code = hab_code,
       site_code = site_code,
       vmb = data$vmb,
+      vmb_target = vmb_target,
       site = data$site,
       paseky = paseky,
       habitat_areas = tables$habitat_areas
@@ -214,6 +271,7 @@ stanoviste_eval <- function(
       hab_code = hab_code,
       site_code = site_code,
       vmb = data$vmb,
+      vmb_target = vmb_target,
       site = data$site,
       paseky = paseky,
       red_list_species = tables$red_list_species,
@@ -237,9 +295,11 @@ stanoviste_eval <- function(
       hab_code = hab_code,
       site_code = site_code,
       vmb = data$vmb,
+      vmb_target = vmb_target,
       site = data$site,
       paseky = paseky,
       minimisize = tables$minimisize,
+      site_geom = site_geom,
       czechia_line = data$czechia_line
     )
   )

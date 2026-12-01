@@ -17,7 +17,8 @@ stanoviste_klic <- function(
     vmb,
     site,
     paseky,
-    habitat_areas
+    habitat_areas,
+    vmb_target = NULL
 ) {
   
   # site -----------------------------------------------------------------------
@@ -38,21 +39,23 @@ stanoviste_klic <- function(
   
   # Vyber kombinace site x stanoviste ------------------------------------------
   
-  vmb_target <- vmb |>
-    sf::st_intersection(site_target) |>
-    dplyr::filter(HABITAT == hab_code) |>
-    sf::st_make_valid() |>
-    dplyr::filter(
-      sf::st_geometry_type(geometry) != "POINT",
-      sf::st_geometry_type(geometry) != "MULTIPOINT",
-      sf::st_geometry_type(geometry) != "LINESTRING",
-      sf::st_geometry_type(geometry) != "MULTILINESTRING"
-    ) |>
-    dplyr::mutate(
-      AREA_real = units::drop_units(sf::st_area(geometry)),
-      plo_bio_m2_site = STEJ_PR / 100 * AREA_real
-    ) |>
-    dplyr::filter(AREA_real > 0)
+  if (base::is.null(vmb_target)) {
+    vmb_target <- vmb |>
+      sf::st_intersection(site_target) |>
+      dplyr::filter(HABITAT == hab_code) |>
+      sf::st_make_valid() |>
+      dplyr::filter(
+        sf::st_geometry_type(geometry) != "POINT",
+        sf::st_geometry_type(geometry) != "MULTIPOINT",
+        sf::st_geometry_type(geometry) != "LINESTRING",
+        sf::st_geometry_type(geometry) != "MULTILINESTRING"
+      ) |>
+      dplyr::mutate(
+        AREA_real = units::drop_units(sf::st_area(geometry)),
+        plo_bio_m2_site = STEJ_PR / 100 * AREA_real
+      ) |>
+      dplyr::filter(AREA_real > 0)
+  }
   
   # Plocha stanoviste vcetne pasek -------------------------------------------
   

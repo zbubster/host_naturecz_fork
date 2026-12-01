@@ -23,7 +23,8 @@ load_stanoviste_inputs <- function(
     repo_root = ".",
     paseky_file = NULL,
     config_env = NULL,
-    keep_config_env = FALSE
+    keep_config_env = FALSE,
+    vmb_by_site = FALSE
 ) {
 
   repo_root <- base::normalizePath(
@@ -153,100 +154,6 @@ load_stanoviste_inputs <- function(
   }
 
 
-  add_alias <- function(
-      x,
-      target,
-      candidates,
-      object_name,
-      required = TRUE
-  ) {
-
-    if (target %in% base::names(x)) {
-      return(x)
-    }
-
-    source <- candidates[
-      candidates %in% base::names(x)
-    ]
-
-    if (base::length(source) == 0) {
-
-      if (base::isTRUE(required)) {
-        base::stop(
-          "load_stanoviste_inputs(): v `",
-          object_name,
-          "` nelze vytvorit sloupec `",
-          target,
-          "`. Hledany alternativy: ",
-          base::paste(
-            candidates,
-            collapse = ", "
-          ),
-          ".",
-          call. = FALSE
-        )
-      }
-
-      return(x)
-    }
-
-    x[[target]] <- x[[source[[1]]]]
-
-    x
-  }
-
-
-  normalize_current_vmb <- function(x) {
-
-    if (!base::inherits(x, "sf")) {
-      base::stop(
-        "load_stanoviste_inputs(): aktualni VMB musi byt sf objekt.",
-        call. = FALSE
-      )
-    }
-
-    # Po joinu v load_vmb() mohou zustat varianty OBJECTID.x / OBJECTID.y.
-    x <- add_alias(
-      x = x,
-      target = "OBJECTID",
-      candidates = base::c(
-        "OBJECTID.y",
-        "OBJECTID_Y",
-        "OBJECTID.x",
-        "OBJECTID_X",
-        "OBJECTID_1"
-      ),
-      object_name = "aktualni VMB"
-    )
-
-    if ("HABITAT" %in% base::names(x)) {
-      x$HABITAT <- base::as.character(
-        x$HABITAT
-      )
-    }
-
-    if ("BIOTOP" %in% base::names(x)) {
-      x$BIOTOP <- base::as.character(
-        x$BIOTOP
-      )
-    }
-
-    if (
-      "DATUM" %in% base::names(x) &&
-      !base::inherits(
-        x$DATUM,
-        "Date"
-      )
-    ) {
-      x$DATUM <- base::as.Date(
-        x$DATUM
-      )
-    }
-
-    x
-  }
-
-
   normalize_paseky <- function(x) {
 
     if (!base::is.data.frame(x)) {
@@ -259,7 +166,7 @@ load_stanoviste_inputs <- function(
 
     # Aktualni vystup stareho pasekoveho workflow tyto nazvy uz pouziva.
     # Aliasovani je pouze pojistka pro starsi exporty.
-    x <- add_alias(
+    x <- stanoviste_add_alias(
       x = x,
       target = "SITECODE",
       candidates = base::c(
@@ -269,7 +176,7 @@ load_stanoviste_inputs <- function(
       object_name = "paseky"
     )
 
-    x <- add_alias(
+    x <- stanoviste_add_alias(
       x = x,
       target = "HABITAT_CODE",
       candidates = base::c(
@@ -280,7 +187,7 @@ load_stanoviste_inputs <- function(
       object_name = "paseky"
     )
 
-    x <- add_alias(
+    x <- stanoviste_add_alias(
       x = x,
       target = "ROZLOHA_PASEKY",
       candidates = base::c(
@@ -289,7 +196,7 @@ load_stanoviste_inputs <- function(
       object_name = "paseky"
     )
 
-    x <- add_alias(
+    x <- stanoviste_add_alias(
       x = x,
       target = "ROZLOHA_HOLINY",
       candidates = base::c(
@@ -298,7 +205,7 @@ load_stanoviste_inputs <- function(
       object_name = "paseky"
     )
 
-    x <- add_alias(
+    x <- stanoviste_add_alias(
       x = x,
       target = "POCET_SEGMENTU_PASEKY",
       candidates = base::c(
@@ -464,36 +371,13 @@ load_stanoviste_inputs <- function(
     inherits = FALSE
   )
 
-  base::message(
-    "Nacitam aktualni VMB pres load_vmb(vmb_x = 0)..."
-  )
-
-  vmb0 <- load_vmb_fun(
-    vmb_x = 0
-  )
-
-  required_vmb0 <- "vmb_shp_sjtsk_akt"
-
-  missing_vmb0 <- base::setdiff(
-    required_vmb0,
-    base::names(vmb0)
-  )
-
-  if (base::length(missing_vmb0) > 0) {
-    base::stop(
-      "load_stanoviste_inputs(): load_vmb(vmb_x = 0) nevratil: ",
-      base::paste(
-        missing_vmb0,
-        collapse = ", "
-      ),
-      ".",
-      call. = FALSE
-    )
+  # Původní přímé volání může stále vrátit celé data$vmb.
+  vmb_current <- NULL
+  vmb0 <- NULL
+  if (!vmb_by_site) {
+    vmb0 <- load_vmb_fun(vmb_x = 0)
+    vmb_current <- stanoviste_normalize_vmb(vmb0$vmb_shp_sjtsk_akt)
   }
-
-  vmb_current <- normalize_current_vmb(
-    vmb0$vmb_shp_sjtsk_akt
-  )
 
   if (base::is.null(paseky_file)) {
     paseky_file <- base::file.path(
@@ -520,6 +404,9 @@ load_stanoviste_inputs <- function(
 
     paseky_source <- paseky_file
 
+  } else if (vmb_by_site) {
+    paseky_source <- config_env$vmb_paseky_file
+    paseky_raw <- utils::read.csv2(paseky_source)
   } else if (
     "paseky" %in% base::names(vmb0) &&
     !base::is.null(vmb0$paseky)
@@ -575,6 +462,8 @@ load_stanoviste_inputs <- function(
     czechia_line = czechia_line
   )
 
+  if (vmb_by_site) data$vmb_root <- repo_root
+
   tables <- base::list(
     habitat_areas = habitat_areas_res$value,
     minimisize = minimisize_res$value,
@@ -601,7 +490,7 @@ load_stanoviste_inputs <- function(
         "R/00_config: ",
         site_res$name
       ),
-      "load_vmb(vmb_x = 0)$vmb_shp_sjtsk_akt",
+      if (vmb_by_site) "VMB0 podle lokality (WKT, 500 m)" else "load_vmb(vmb_x = 0)$vmb_shp_sjtsk_akt",
       base::paste0(
         "R/00_config: ",
         czechia_line_name
@@ -641,4 +530,97 @@ load_stanoviste_inputs <- function(
   }
 
   result
+}
+
+stanoviste_add_alias <- function(
+    x,
+    target,
+    candidates,
+    object_name,
+    required = TRUE
+) {
+
+  if (target %in% base::names(x)) {
+    return(x)
+  }
+
+  source <- candidates[
+    candidates %in% base::names(x)
+  ]
+
+  if (base::length(source) == 0) {
+
+    if (base::isTRUE(required)) {
+      base::stop(
+        "load_stanoviste_inputs(): v `",
+        object_name,
+        "` nelze vytvorit sloupec `",
+        target,
+        "`. Hledany alternativy: ",
+        base::paste(
+          candidates,
+          collapse = ", "
+        ),
+        ".",
+        call. = FALSE
+      )
+    }
+
+    return(x)
+  }
+
+  x[[target]] <- x[[source[[1]]]]
+
+  x
+}
+
+
+stanoviste_normalize_vmb <- function(x) {
+
+  if (!base::inherits(x, "sf")) {
+    base::stop(
+      "load_stanoviste_inputs(): aktualni VMB musi byt sf objekt.",
+      call. = FALSE
+    )
+  }
+
+  # Po joinu v load_vmb() mohou zustat varianty OBJECTID.x / OBJECTID.y.
+  x <- stanoviste_add_alias(
+    x = x,
+    target = "OBJECTID",
+    candidates = base::c(
+      "OBJECTID.y",
+      "OBJECTID_Y",
+      "OBJECTID.x",
+      "OBJECTID_X",
+      "OBJECTID_1"
+    ),
+    object_name = "aktualni VMB"
+  )
+
+  if ("HABITAT" %in% base::names(x)) {
+    x$HABITAT <- base::as.character(
+      x$HABITAT
+    )
+  }
+
+  if ("BIOTOP" %in% base::names(x)) {
+    x$BIOTOP <- base::as.character(
+      x$BIOTOP
+    )
+  }
+
+  if (
+    "DATUM" %in% base::names(x) &&
+    !base::inherits(
+      x$DATUM,
+      "Date"
+    )
+  ) {
+    x$DATUM <- base::as.Date(
+      x$DATUM
+    )
+  }
+
+  x
 }

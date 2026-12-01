@@ -21,7 +21,9 @@ stanoviste_prostor <- function(
     paseky,
     minimisize,
     czechia_line,
-    habitat_col = "HABITAT"
+    habitat_col = "HABITAT",
+    vmb_target = NULL,
+    site_geom = NULL
 ) {
   
   # Zakladni kontroly ----------------------------------------------------------
@@ -95,22 +97,24 @@ stanoviste_prostor <- function(
     site_name <- site_name[[1]]
   }
   
-  site_geom <- site_target |>
-    sf::st_geometry() |>
-    sf::st_union()
+  if (base::is.null(site_geom)) {
+    site_geom <- sf::st_union(sf::st_geometry(site_target))
+  }
   
   # Vyber kombinace site x stanoviste -----------------------------------------
   
-  vmb_target <- vmb |>
-    dplyr::filter(.data[[habitat_col]] == hab_code) |>
-    sf::st_intersection(site_geom) |>
-    sf::st_make_valid() |>
-    sf::st_collection_extract("POLYGON", warn = FALSE) |>
-    dplyr::mutate(
-      area_real = units::drop_units(sf::st_area(geometry)),
-      plo_bio_m2_site = STEJ_PR / 100 * area_real
-    ) |>
-    dplyr::filter(area_real > 0)
+  if (base::is.null(vmb_target)) {
+    vmb_target <- vmb |>
+      dplyr::filter(.data[[habitat_col]] == hab_code) |>
+      sf::st_intersection(site_geom) |>
+      sf::st_make_valid() |>
+      sf::st_collection_extract("POLYGON", warn = FALSE) |>
+      dplyr::mutate(
+        area_real = units::drop_units(sf::st_area(geometry)),
+        plo_bio_m2_site = STEJ_PR / 100 * area_real
+      ) |>
+      dplyr::filter(area_real > 0)
+  }
   
   # Celkova plocha stanoviste vcetne pasek -----------------------------------
   

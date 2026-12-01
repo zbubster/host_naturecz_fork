@@ -208,7 +208,7 @@ stanoviste_batch <- function(
   # 3. Jedna kombinace site x habitat
   # ---------------------------------------------------------------------------
   
-  run_one <- function(i) {
+  run_one <- function(i, site_data) {
     
     if (!base::requireNamespace(
       "sf",
@@ -231,10 +231,11 @@ stanoviste_batch <- function(
     base::tryCatch(
       
       {
+        if (base::inherits(site_data, "error")) base::stop(site_data)
         eval_out <- stanoviste_eval(
           hab_code = hab_code_i,
           site_code = site_code_i,
-          data = data,
+          data = site_data,
           tables = tables,
           return_components = return_components
         )
@@ -293,13 +294,19 @@ stanoviste_batch <- function(
   # 4. Běh batch
   # ---------------------------------------------------------------------------
   
-  ids <- targets_run$.target_id
+  # Všechny habitaty lokality obslouží jeden worker s jediným výřezem VMB.
+  site_groups <- base::split(targets_run$.target_id, targets_run$SITECODE)
+  run_site <- function(ids) {
+    site_code <- targets_run$SITECODE[[ids[[1L]]]]
+    site_data <- base::tryCatch(stanoviste_site_data(data, site_code), error = base::identity)
+    base::lapply(ids, run_one, site_data = site_data)
+  }
   
   if (parallel_plan == "sequential") {
     
     run_list <- base::lapply(
-      ids,
-      FUN = run_one
+      site_groups,
+      FUN = run_site
     )
     
   } else {
@@ -325,8 +332,8 @@ stanoviste_batch <- function(
     }
     
     run_list <- future.apply::future_lapply(
-      X = ids,
-      FUN = run_one,
+      X = site_groups,
+      FUN = run_site,
       future.seed = future_seed
     )
   }
@@ -335,6 +342,10 @@ stanoviste_batch <- function(
   # 5. Složení výsledků
   # ---------------------------------------------------------------------------
   
+  run_list <- base::unlist(run_list, recursive = FALSE, use.names = FALSE)
+  target_order <- base::vapply(run_list, function(x) x$log$.target_id, base::integer(1))
+  run_list <- run_list[base::order(target_order)]
+
   log_tbl <- dplyr::bind_rows(
     base::lapply(
       run_list,
