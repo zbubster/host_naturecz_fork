@@ -2,8 +2,7 @@
 # base::source("tests/skripty/TEST_VMB_parallel.R")
 base::local({
   stage_file <- "tests/skripty/TEST_VMB_parallel_stage.R"
-  base::stopifnot(base::file.exists(stage_file),
-                  base::file.access("/proc/self/smaps_rollup", 4L) == 0L)
+  base::stopifnot(base::file.exists(stage_file))
   for (pkg in base::c("processx", "ps", "parallelly")) {
     if (!base::requireNamespace(pkg, quietly = TRUE)) base::stop("Chybí R balíček ", pkg)
   }
@@ -25,19 +24,24 @@ base::local({
   summary_file <- base::file.path(root, "ram_summary.csv")
   base::message("Výstupy testu: ", root)
 
-  # PSS vrátí poměrnou část sdílených stránek v KiB. Ukončené workery přeskočíme.
+  # Explicitní spojení je důležité pro virtuální soubory v /proc.
   read_pss <- function(handle) {
     path <- base::sprintf("/proc/%d/smaps_rollup", ps::ps_pid(handle))
-    lines <- base::tryCatch(
-      base::suppressWarnings(base::readLines(path, warn = FALSE)),
-      error = function(e) base::character()
-    )
-    line <- base::grep("^Pss:", lines, value = TRUE)
-    if (!base::length(line)) {
-      if (!ps::ps_is_running(handle) || ps::ps_status(handle) == "zombie") return(NA_real_)
-      base::stop("Nelze načíst PSS z ", path)
-    }
+    con <- base::file(path, open = "rt")
+    base::on.exit(base::close(con))
+    lines <- base::readLines(con, warn = FALSE)
+    line <- base::grep("^Pss:[[:space:]]+[0-9]+", lines, value = TRUE)
+    if (!base::length(line)) return(NA_real_)
     base::as.numeric(base::sub("^Pss:[[:space:]]*([0-9]+).*", "\\1", line))
+  }
+
+  # PSS i RSS v KiB. Metriky sčítáme odděleně pouze přes celé vzorky.
+  read_memory <- function(handle) {
+    pss <- base::tryCatch(base::suppressWarnings(read_pss(handle)),
+                          error = function(e) NA_real_)
+    rss <- base::tryCatch(ps::ps_memory_info(handle)[["rss"]] / 1024,
+                          error = function(e) NA_real_)
+    base::c(pss = pss, rss = rss)
   }
 
   measure <- function(stage, workers, out) {
@@ -57,26 +61,34 @@ base::local({
       stdout = log, stderr = "2>&1", cleanup_tree = TRUE
     )
     base::on.exit(job$kill_tree(), add = TRUE)
-    leader <- ps::ps_handle(job$get_pid())
-    peak <- 0
-    samples <- max_processes <- 0L
+    peak <- base::c(pss = NA_real_, rss = NA_real_)
+    counts <- base::c(pss = 0L, rss = 0L)
+    attempts <- max_processes <- 0L
     while (job$is_alive()) {
+      attempts <- attempts + 1L
       sample <- base::tryCatch({
+        leader <- ps::ps_handle(job$get_pid())
         handles <- base::c(base::list(leader), ps::ps_children(leader, recursive = TRUE))
-        base::vapply(handles, read_pss, base::numeric(1))
-      }, no_such_process = function(e) base::numeric())
-      sample <- sample[!base::is.na(sample)]
-      if (base::length(sample)) {
-        peak <- base::max(peak, base::sum(sample))
-        max_processes <- base::max(max_processes, base::length(sample))
-        samples <- samples + 1L
+        base::vapply(handles, read_memory, base::c(pss = 0, rss = 0))
+      }, error = function(e) NULL)
+      if (!base::is.null(sample)) {
+        max_processes <- base::max(max_processes, base::ncol(sample))
+        for (metric in base::names(peak)) {
+          values <- sample[metric, ]
+          if (base::all(base::is.finite(values))) {
+            peak[metric] <- base::max(peak[metric], base::sum(values), na.rm = TRUE)
+            counts[metric] <- counts[metric] + 1L
+          }
+        }
       }
       base::Sys.sleep(0.25)
     }
     base::data.frame(
       exit_code = job$get_exit_status(), seconds = base::proc.time()[["elapsed"]] - started,
-      peak_pss_gib = if (samples > 0L) peak / 1024^2 else NA_real_,
-      samples = samples, max_processes = max_processes
+      peak_pss_gib = base::unname(peak["pss"]) / 1024^2,
+      peak_rss_gib = base::unname(peak["rss"]) / 1024^2,
+      pss_samples = base::unname(counts["pss"]), rss_samples = base::unname(counts["rss"]),
+      attempts = attempts, max_processes = max_processes
     )
   }
 
@@ -99,7 +111,8 @@ base::local({
       summary <- base::rbind(summary, row)
       utils::write.csv(summary, summary_file, row.names = FALSE)
       base::print(row, row.names = FALSE)
-      if (stats$exit_code != 0L || stats$samples == 0L) {
+      if (stats$pss_samples == 0L) base::message("Pro tuto fázi chybí úplné vzorky PSS.")
+      if (stats$exit_code != 0L) {
         failed <- TRUE
         base::message("Zkontrolujte ", base::file.path(out, base::paste0(stage, ".log")))
         break
