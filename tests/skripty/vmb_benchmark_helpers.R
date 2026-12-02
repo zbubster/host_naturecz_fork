@@ -1,7 +1,7 @@
 # Společný monitor testů VMB. Každá fáze běží v samostatném procesu R.
-run_vmb_benchmark <- function(scenarios, prefix) {
+run_vmb_benchmark <- function(scenarios, prefix,
+                              stage_file = "tests/skripty/TEST_VMB_parallel_stage.R") {
   max_workers <- base::max(base::vapply(scenarios, function(x) x$workers, base::integer(1)))
-  stage_file <- "tests/skripty/TEST_VMB_parallel_stage.R"
   base::stopifnot(base::file.exists(stage_file))
   for (pkg in base::c("processx", "ps", "parallelly")) {
     if (!base::requireNamespace(pkg, quietly = TRUE)) base::stop("Chybí R balíček ", pkg)
