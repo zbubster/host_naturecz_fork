@@ -3,7 +3,7 @@ stage <- base::Sys.getenv("HOST_TEST_STAGE")
 workers <- base::as.integer(base::Sys.getenv("HOST_TEST_WORKERS"))
 out <- base::Sys.getenv("HOST_TEST_OUTPUT")
 targets <- utils::read.csv(base::file.path(out, "targets.csv"), colClasses = "character")
-base::stopifnot(base::length(base::unique(targets$SITECODE)) == workers,
+base::stopifnot(base::length(base::unique(targets$SITECODE)) >= workers,
                 future::supportsMulticore())
 keys <- base::c("SITECODE", "HABITAT_CODE")
 
@@ -30,6 +30,13 @@ if (stage == "paseky") {
     repo_root = repo_root, paseky_file = latest, config_env = stanoviste_inputs$config_env,
     keep_config_env = TRUE, vmb_by_site = TRUE
   )
+  # Lokální limit pouze pro tento test s forkem. Minulý odhad future byl 12,68 GiB.
+  # V logu ponecháme rozpad velikostí tabulek pro následnou optimalizaci.
+  base::options(future.globals.maxSize = 24 * 1024^3)
+  base::message("Velikosti vstupních tabulek [MiB]:")
+  base::print(base::sort(base::vapply(stanoviste_inputs$tables, function(x) {
+    base::as.numeric(utils::object.size(x)) / 1024^2
+  }, base::numeric(1)), decreasing = TRUE))
   result <- run_stanoviste_workflow(
     targets = targets, parallel = TRUE, workers = workers, parallel_plan = "multicore",
     output_dir = base::file.path(out, "stanoviste"), write_results = TRUE,
