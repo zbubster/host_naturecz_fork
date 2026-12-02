@@ -29,8 +29,46 @@ if (base::Sys.getenv("HOST_TEST_STAGE") != "stanoviste") {
     keep_config_env = TRUE, vmb_by_site = TRUE
   )
   base::options(future.globals.maxSize = 24 * 1024^3)
-  batch <- run_stanoviste_batch(targets, parallel = TRUE, workers = 3L,
+  # Zkontrolovat import identifikátorů ještě před spuštěním workerů.
+  imported <- stanoviste_inputs$tables$paseky
+  missing <- dplyr::anti_join(targets[keys], imported[keys], by = keys)
+  if (base::nrow(missing)) {
+    base::print(missing)
+    base::stop("Po načtení exportu pasek chybí uvedené kombinace.")
+  }
+  pending <- targets[keys]
+  checkpoint <- base::Sys.getenv("HOST_VMB_12_CHECKPOINT")
+  if (base::nzchar(checkpoint)) {
+    old <- base::file.path(checkpoint, "workers_3")
+    old_targets <- utils::read.csv(base::file.path(old, "targets.csv"), colClasses = "character")
+    old_latest <- base::file.path(old, "paseky", "paseky_results_latest.csv")
+    base::stopifnot(base::file.exists(old_latest),
+                    base::identical(base::unname(tools::md5sum(old_latest)),
+                                    base::unname(tools::md5sum(latest))),
+                    base::identical(old_targets[keys], targets[keys]))
+    saved <- base::readRDS(base::file.path(old, "raw_success.rds"))
+    old_log <- utils::read.csv(base::file.path(old, "batch_log.csv"), colClasses = "character")
+    saved_log <- dplyr::filter(old_log, status == "ok")
+    base::stopifnot(!base::anyDuplicated(saved[keys]), !base::anyDuplicated(old_log[keys]),
+                    base::nrow(saved) == base::nrow(saved_log),
+                    base::nrow(dplyr::anti_join(saved_log, saved, by = keys)) == 0L,
+                    base::nrow(dplyr::anti_join(saved, targets, by = keys)) == 0L)
+    pending <- dplyr::anti_join(targets[keys], saved[keys], by = keys)
+  }
+  base::message("Počet kombinací k dopočtu: ", base::nrow(pending))
+  batch <- run_stanoviste_batch(pending, parallel = TRUE, workers = 3L,
                                 parallel_plan = "multicore", stop_on_error = FALSE)
+  if (base::nzchar(checkpoint)) {
+    # Dávka přiděluje lokální ID od jedničky. Obnovit ID původního zadání.
+    index <- dplyr::mutate(targets[keys], .target_id = dplyr::row_number())
+    combine <- function(previous, current) {
+      rows <- dplyr::bind_rows(dplyr::select(previous, -dplyr::any_of(".target_id")),
+                               dplyr::select(current, -dplyr::any_of(".target_id")))
+      dplyr::inner_join(index, rows, by = keys)
+    }
+    batch$results <- combine(saved, batch$results)
+    batch$log <- combine(saved_log, batch$log)
+  }
   # Uložit výsledky a přesné chyby ještě před hodnocením a exportem.
   utils::write.csv(batch$log, base::file.path(out, "batch_log.csv"), row.names = FALSE)
   base::saveRDS(batch$results, base::file.path(out, "raw_success.rds"))
