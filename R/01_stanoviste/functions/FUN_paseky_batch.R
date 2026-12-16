@@ -2,19 +2,12 @@
 #
 # Batch vypocet pasek pro kombinace site x habitat.
 #
-# paseky_select_pairs() zde pripravi pouze CHRONOLOGICKY PLATNE KANDIDATY.
-# Definitivni vyber paru se dela az uvnitr stanoviste_paseky()
-# pro konkretni SITECODE x HABITAT_CODE x REGION_ID podle skutecneho
-# prostoroveho vysledku.
-#
-# REGION_ID zasahujici kazdou site se stale predpocitaji pouze jednou.
-#
+# Kazdy pracovnik zpracuje lokalitu se vsemi jejimi habitaty.
 # Vystup:
 #   list(
 #     results = ...,
 #     log = ...,
 #     selected_pairs = ...,  # skutecne vybrane pary po site/habitat/region
-#     pair_candidates = ..., # metadata kandidati
 #     settings = ...
 #   )
 
@@ -33,7 +26,7 @@ paseky_batch <- function(
   # ---------------------------------------------------------------------------
   
   required_functions <- base::c(
-    "paseky_select_pairs",
+    "load_paseky_site",
     "paseky_spat",
     "paseky_sum",
     "stanoviste_paseky"
@@ -133,7 +126,6 @@ paseky_batch <- function(
         results = tibble::tibble(),
         log = tibble::tibble(),
         selected_pairs = tibble::tibble(),
-        pair_candidates = tibble::tibble(),
         settings = base::list(
           n_targets = 0L,
           n_success = 0L,
@@ -145,120 +137,6 @@ paseky_batch <- function(
       )
     )
   }
-  
-  
-  # ---------------------------------------------------------------------------
-  # 2. Metadata kandidati pouze jednou za cely batch
-  # ---------------------------------------------------------------------------
-  
-  pair_candidates <- paseky_select_pairs(
-    vmb1_meta = data$vmb1_meta,
-    vmb2_meta = data$vmb2_meta,
-    vmb0_meta = data$vmb0_meta
-  )
-  
-  
-  # ---------------------------------------------------------------------------
-  # 3. REGION_ID po site - pouze jednou pro kazdou lesni site
-  # ---------------------------------------------------------------------------
-  
-  forest_targets <- targets_run |>
-    dplyr::filter(
-      base::substr(
-        HABITAT_CODE,
-        1,
-        1
-      ) %in% base::c(
-        "9",
-        "L"
-      )
-    )
-  
-  
-  unique_sites <- base::unique(
-    forest_targets$SITECODE
-  )
-  
-  
-  get_site_regions <- function(
-    site_code
-  ) {
-    
-    site_target <- data$site |>
-      dplyr::filter(
-        base::as.character(SITECODE) == site_code
-      )
-    
-    if (base::nrow(site_target) == 0) {
-      base::stop(
-        "paseky_batch(): site `",
-        site_code,
-        "` nebyla nalezena.",
-        call. = FALSE
-      )
-    }
-    
-    site_target <- sf::st_make_valid(
-      site_target
-    )
-    
-    
-    regions_one_layer <- function(vmb) {
-      
-      if (
-        !base::isTRUE(
-          sf::st_crs(vmb) ==
-          sf::st_crs(site_target)
-        )
-      ) {
-        vmb <- sf::st_transform(
-          vmb,
-          sf::st_crs(site_target)
-        )
-      }
-      
-      vmb |>
-        dplyr::select(
-          REGION_ID,
-          geometry
-        ) |>
-        sf::st_filter(
-          site_target,
-          .predicate = sf::st_intersects
-        ) |>
-        sf::st_drop_geometry() |>
-        dplyr::pull(
-          REGION_ID
-        ) |>
-        base::as.character() |>
-        base::unique()
-    }
-    
-    
-    out <- base::unique(
-      base::c(
-        regions_one_layer(
-          data$vmb2_update
-        ),
-        regions_one_layer(
-          data$vmb0_update
-        )
-      )
-    )
-    
-    out[
-      !base::is.na(out)
-    ]
-  }
-  
-  
-  site_regions <- stats::setNames(
-    object = base::lapply(
-      unique_sites,
-      FUN = get_site_regions
-    ),
-    nm = unique_sites
-  )
   
   
   # ---------------------------------------------------------------------------
@@ -330,7 +208,7 @@ paseky_batch <- function(
   # 5. Jedna kombinace
   # ---------------------------------------------------------------------------
   
-  run_one <- function(i) {
+  run_one <- function(i, local) {
     
     target_i <- targets_run[
       targets_run$.target_id == i,
@@ -346,20 +224,17 @@ paseky_batch <- function(
     
     base::tryCatch(
       {
-        
+        if (is_paseky_forest(hab_code_i) && base::inherits(local, "error")) {
+          base::stop(local)
+        }
         calc_i <- stanoviste_paseky(
           hab_code = hab_code_i,
           site_code = site_code_i,
-          site = data$site,
-          vmb1_base = data$vmb1_base,
-          vmb2_base = data$vmb2_base,
-          vmb2_update = data$vmb2_update,
-          vmb0_update = data$vmb0_update,
-          vmb1_meta = data$vmb1_meta,
-          vmb2_meta = data$vmb2_meta,
-          vmb0_meta = data$vmb0_meta,
-          selected_pairs = pair_candidates,
-          site_regions = site_regions[[site_code_i]],
+          site = local$site,
+          vmb1_base = local$vmb1_base,
+          vmb2_base = local$vmb2_base,
+          vmb2_update = local$vmb2_update,
+          vmb0_update = local$vmb0_update,
           return_selected_pairs = TRUE
         )
         
@@ -439,7 +314,19 @@ paseky_batch <- function(
   }
   
   
-  ids <- targets_run$.target_id
+  run_site <- function(ids) {
+    local <- NULL
+    if (base::any(is_paseky_forest(targets_run$HABITAT_CODE[ids]))) {
+      site_code <- targets_run$SITECODE[ids[1L]]
+      local <- base::tryCatch(
+        load_paseky_site(data, site_code),
+        error = base::identity
+      )
+    }
+    base::lapply(ids, run_one, local = local)
+  }
+
+  site_groups <- base::split(targets_run$.target_id, targets_run$SITECODE)
   
   
   # ---------------------------------------------------------------------------
@@ -449,8 +336,8 @@ paseky_batch <- function(
   if (parallel_plan == "sequential") {
     
     run_list <- base::lapply(
-      ids,
-      FUN = run_one
+      site_groups,
+      FUN = run_site
     )
     
   } else {
@@ -482,11 +369,12 @@ paseky_batch <- function(
     
     
     run_list <- future.apply::future_lapply(
-      X = ids,
-      FUN = run_one,
+      X = site_groups,
+      FUN = run_site,
       future.seed = future_seed
     )
   }
+  run_list <- base::unlist(run_list, recursive = FALSE, use.names = FALSE)
   
   
   # ---------------------------------------------------------------------------
@@ -603,7 +491,6 @@ paseky_batch <- function(
     results = results_tbl,
     log = log_tbl,
     selected_pairs = selected_pairs_tbl,
-    pair_candidates = pair_candidates,
     settings = base::list(
       n_targets = base::nrow(
         targets_run

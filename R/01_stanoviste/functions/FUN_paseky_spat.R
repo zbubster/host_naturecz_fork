@@ -20,7 +20,6 @@ paseky_spat <- function(
     site,
     vmb_old,
     vmb_new,
-    region_ids,
     pair,
     habitat_col = "HABITAT",
     biotop_col = "BIOTOP",
@@ -30,20 +29,6 @@ paseky_spat <- function(
     date_col = "DATUM",
     update_year_col = "ROK_AKT"
 ) {
-  
-  region_ids <- base::unique(
-    base::as.character(
-      region_ids
-    )
-  )
-  
-  region_ids <- region_ids[
-    !base::is.na(region_ids)
-  ]
-  
-  if (base::length(region_ids) == 0) {
-    return(NULL)
-  }
   
   if (
     !base::substr(
@@ -241,11 +226,10 @@ paseky_spat <- function(
   
   new_target <- vmb_new |>
     dplyr::filter(
-      base::as.character(
-        .data[[region_id_col]]
-      ) %in% region_ids
+      !base::is.na(.data[[region_id_col]]),
+      base::nzchar(base::as.character(.data[[region_id_col]]))
     )
-  
+
   if (base::nrow(new_target) == 0) {
     return(NULL)
   }

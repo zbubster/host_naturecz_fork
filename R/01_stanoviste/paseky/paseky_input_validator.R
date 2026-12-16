@@ -73,16 +73,7 @@ paseky_validate_inputs <- function(
     )
   }
 
-  required_data <- base::c(
-    "site",
-    "vmb1_base",
-    "vmb2_base",
-    "vmb2_update",
-    "vmb0_update",
-    "vmb1_meta",
-    "vmb2_meta",
-    "vmb0_meta"
-  )
+  required_data <- base::c("site", "repo_root", "load_vmb", "make_wkt_site")
 
   missing_data <- base::setdiff(
     required_data,
@@ -128,98 +119,6 @@ paseky_validate_inputs <- function(
     data$site,
     "SITECODE",
     "data$site"
-  )
-
-  require_sf(
-    data$vmb1_base,
-    "data$vmb1_base"
-  )
-
-  require_sf(
-    data$vmb2_base,
-    "data$vmb2_base"
-  )
-
-  require_sf(
-    data$vmb2_update,
-    "data$vmb2_update"
-  )
-
-  require_sf(
-    data$vmb0_update,
-    "data$vmb0_update"
-  )
-
-  required_base_cols <- base::c(
-    "HABITAT",
-    "BIOTOP",
-    "STEJ_PR",
-    "SEGMENT_ID",
-    "DATUM",
-    "REGION_ID"
-  )
-
-  require_cols(
-    data$vmb1_base,
-    required_base_cols,
-    "data$vmb1_base"
-  )
-
-  require_cols(
-    data$vmb2_base,
-    required_base_cols,
-    "data$vmb2_base"
-  )
-
-  required_update_cols <- base::c(
-    "BIOTOP",
-    "STEJ_PR",
-    "SEGMENT_ID",
-    "REGION_ID",
-    "DATUM",
-    "ROK_AKT"
-  )
-
-  require_cols(
-    data$vmb2_update,
-    required_update_cols,
-    "data$vmb2_update"
-  )
-
-  require_cols(
-    data$vmb0_update,
-    required_update_cols,
-    "data$vmb0_update"
-  )
-
-  base::lapply(
-    base::c(
-      "vmb1_meta",
-      "vmb2_meta",
-      "vmb0_meta"
-    ),
-    FUN = function(x) {
-
-      require_table(
-        data[[x]],
-        base::paste0(
-          "data$",
-          x
-        )
-      )
-
-      require_cols(
-        data[[x]],
-        base::c(
-          "REGION_ID",
-          "DATUM"
-        ),
-        base::paste0(
-          "data$",
-          x
-        )
-      )
-    }
   )
 
   require_table(

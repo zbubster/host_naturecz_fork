@@ -168,7 +168,6 @@ source_required <- function(
 source_required(
   functions_dir,
   base::c(
-    "FUN_paseky_select_pairs.R",
     "FUN_paseky_spat.R",
     "FUN_paseky_sum.R",
     "FUN_stanoviste_paseky.R",
@@ -186,6 +185,7 @@ source_required(
   paseky_dir,
   base::c(
     "paseky_load_inputs.R",
+    "paseky_load_site.R",
     "paseky_input_validator.R",
     "paseky_export.R"
   ),
@@ -198,9 +198,10 @@ source_required(
 # =============================================================================
 #
 # Source RUN_paseky.R sam o sobe nenacita tri velke generace VMB.
-# Data se nactou az pri prvnim volani get_paseky_inputs() nebo workflow.
+# VMB se nacte az pri zpracovani konkretni lesni lokality.
 
 .paseky_inputs_cache <- NULL
+.paseky_site_cache <- NULL
 
 
 get_paseky_inputs <- function(
@@ -217,6 +218,10 @@ get_paseky_inputs <- function(
     return(
       .paseky_inputs_cache
     )
+  }
+
+  if (base::isTRUE(force_reload)) {
+    .paseky_site_cache <<- NULL
   }
 
   inputs <- load_paseky_inputs(
@@ -251,24 +256,22 @@ run_paseky_once <- function(
     force_reload = force_reload
   )
 
-  selected_pairs <- paseky_select_pairs(
-    vmb1_meta = inputs$data$vmb1_meta,
-    vmb2_meta = inputs$data$vmb2_meta,
-    vmb0_meta = inputs$data$vmb0_meta
-  )
+  local <- NULL
+  if (is_paseky_forest(hab_code)) {
+    if (!base::identical(.paseky_site_cache$site_code, site_code)) {
+      .paseky_site_cache <<- load_paseky_site(inputs$data, site_code)
+    }
+    local <- .paseky_site_cache
+  }
 
   stanoviste_paseky(
     hab_code = hab_code,
     site_code = site_code,
-    site = inputs$data$site,
-    vmb1_base = inputs$data$vmb1_base,
-    vmb2_base = inputs$data$vmb2_base,
-    vmb2_update = inputs$data$vmb2_update,
-    vmb0_update = inputs$data$vmb0_update,
-    vmb1_meta = inputs$data$vmb1_meta,
-    vmb2_meta = inputs$data$vmb2_meta,
-    vmb0_meta = inputs$data$vmb0_meta,
-    selected_pairs = selected_pairs
+    site = local$site,
+    vmb1_base = local$vmb1_base,
+    vmb2_base = local$vmb2_base,
+    vmb2_update = local$vmb2_update,
+    vmb0_update = local$vmb0_update
   )
 }
 

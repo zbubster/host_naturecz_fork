@@ -217,7 +217,8 @@ source_required(
 
 stanoviste_inputs <- load_stanoviste_inputs(
   repo_root = repo_root,
-  keep_config_env = TRUE
+  keep_config_env = TRUE,
+  vmb_by_site = TRUE
 )
 
 stanoviste_hodnoceni_inputs <- stanoviste_get_hodnoceni_inputs(
@@ -239,16 +240,23 @@ base::print(
 # 7. Jedna kombinace site x habitat
 # =============================================================================
 
+# Pro opakovaná jednotlivá hodnocení držíme jen poslední lokalitu.
+.stanoviste_last_site <- base::new.env(parent = base::emptyenv())
+
 run_stanoviste_once <- function(
     site_code,
     hab_code,
     return_components = FALSE
 ) {
   
+  if (!base::identical(.stanoviste_last_site$code, site_code)) {
+    .stanoviste_last_site$data <- stanoviste_site_data(stanoviste_inputs$data, site_code)
+    .stanoviste_last_site$code <- site_code
+  }
   stanoviste_eval(
     hab_code = hab_code,
     site_code = site_code,
-    data = stanoviste_inputs$data,
+    data = .stanoviste_last_site$data,
     tables = stanoviste_inputs$tables,
     return_components = return_components
   )
