@@ -1,1038 +1,446 @@
-# Workflow hodnocení stanovišť
+# HOST | Hodnocení přírodních stanovišť v EVL
 
-## Účel a základní členění
+> **Před interpretací výsledků ověřte jednotky minimiareálu.** U běžných habitatů může dvojí převod plochy změnit počet jader i podíl vyhovující plochy. Viz [výpočet a příklad pro 9130](#minimiareál-a-mozaika).
 
-Nové workflow hodnocení stanovišť je rozdělené na několik navazujících, ale funkčně oddělených částí. Nejdůležitější princip je, že výpočet pasek, vlastní výpočet parametrů stanovišť, vyhodnocení jejich stavu a výpočet trendu nejsou smíchány do jednoho monolitického skriptu.
+Výpočet odpovídá na dvě otázky. Jakou rozlohu a vlastnosti má dané stanoviště v evropsky významné lokalitě (EVL)? Splňují rozloha a kvalita stanovené cílové hodnoty? První odpověď najdete v `raw`, druhou v `evaluated`. Pokud přidáte předchozí období, `result` obsahuje i trend.
 
-Paseky se počítají samostatně, protože jejich výpočet vyžaduje současnou práci s několika generacemi VMB. Výsledkem pasekového workflow je běžná tabelární tabulka s údaji pro jednotlivé kombinace lokality a habitatu. Tato tabulka se uloží do stabilního souboru `paseky_results_latest.csv` a při následném výpočtu stanovišť se už paseky znovu prostorově nepočítají. Hlavní workflow je pouze načte jako hotový vstup.
+Jednotkou výpočtu je **jedna dvojice `SITECODE × HABITAT_CODE`**. Vstupní tabulka `targets` má pro každou dvojici jeden řádek. Oba sloupce uchovávejte jako text, zejména kvůli kódům jako `91E0` a `40A0`. Používejte kódy z dat bez dodatečných značek prioritních stanovišť.
 
-Hlavní workflow hodnocení stanovišť pracuje především s aktuálním VMB, prostorovou vrstvou hodnocených lokalit, druhovými daty, pomocnými tabulkami a již vypočtenými pasekami. Pro každou kombinaci `SITECODE × HABITAT_CODE` vypočte jednotlivé parametry stanoviště, například rozlohu, kvalitu, typické druhy, druhové indikátory, minimiareál a mozaikovitost. Z těchto surových parametrů se následně určí stav klíčových indikátorů a celkové hodnocení stanoviště.
+Dokumentace popisuje implementaci podle [commitu 41c0b98](https://github.com/zbubster/host_naturecz_fork/tree/41c0b98b0c4f7868234a05b1fcf0e2b52651be92). Týká se hodnocení stanovišť včetně druhových indikátorů. Samostatné hodnocení živočichů a rostlin v `R/02_druhy` má vlastní postup.
 
-Trend představuje rozšířenou větev hlavního workflow. Nejde o samostatný nový prostorový výpočet. Nejprve se standardně spočítá aktuální stav stanovišť a tento nový výsledek se následně porovná s historickým výsledkem. Historický výsledek může být předán přímo jako datový objekt nebo načten ze staršího CSV. Pokud historický dataset ještě neobsahuje vyhodnocení stavu, workflow jej nejprve vyhodnotí stejnou funkcí jako nový výsledek a až potom porovná obě období.
+## Jak vybrat způsob spuštění
 
-Toto rozdělení umožňuje přepočítávat paseky pouze tehdy, když je to skutečně potřeba, provádět běžné hodnocení stanovišť bez načítání starých generací VMB a počítat trend pouze v případech, kdy je k dispozici starší srovnatelný výsledek.
+| Potřebuji | Funkce | Co dostanu |
+|---|---|---|
+| Ověřit paseky pro jednu dvojici | `run_paseky_once()` | Jeden řádek bez zápisu |
+| Aktualizovat paseky pro dávku | `run_paseky_workflow()` | `result`, `selected_pairs`, `log`, `settings`, `export` |
+| Rozebrat jedno stanoviště | `run_stanoviste_once(..., return_components = TRUE)` | `result`, `paseky`, `klic`, `druhy`, `prostor` |
+| Přepočítat jen jeden blok parametrů | `stanoviste_klic()`, `stanoviste_druhy()` nebo `stanoviste_prostor()` | Jeden řádek příslušného bloku |
+| Spočítat parametry více dvojic | `run_stanoviste_batch()` | `results`, `log`, `settings`, případně `components` |
+| Vyhodnotit už spočítané hodnoty | `stanoviste_hodnoceni()` | Stav a při `return_detail = TRUE` i rozpis limitů |
+| Získat celé hodnocení včetně volitelného trendu | `run_stanoviste_workflow()` po přípravě pasek | `raw`, `evaluated`, `result`, `batch_log`, `export` |
 
-## Adresářová struktura
+[První běh](#první-běh) · [Paseky](#paseky) · [Parametry stanoviště](#parametry-stanoviště) · [Hodnocení a trend](#hodnocení-a-trend) · [Export a kontroly](#export-a-kontroly) · [Přehled skriptů](#přehled-skriptů) · [Limitace](#limitace) · [Napojení na raopkdata](#napojení-na-raopkdata)
 
-```text
-R/01_stanoviste/
+## Příprava prostředí a dat
 
-├── RUN_paseky.R
-├── RUN_stanoviste.R
-│
-├── functions/
-│   ├── FUN_paseky_select_pairs.R
-│   ├── FUN_paseky_spat.R
-│   ├── FUN_paseky_sum.R
-│   ├── FUN_stanoviste_paseky.R
-│   ├── FUN_paseky_batch.R
-│   │
-│   ├── FUN_stanoviste_klicove_parametry.R
-│   ├── FUN_stanoviste_druhy.R
-│   ├── FUN_stanoviste_prostor.R
-│   ├── FUN_stanoviste_batch.R
-│   ├── FUN_stanoviste_hodnoceni.R
-│   ├── FUN_stanoviste_load_previous.R
-│   └── FUN_stanoviste_trend.R
-│
-├── paseky/
-│   ├── paseky_load_inputs.R
-│   ├── paseky_input_validator.R
-│   └── paseky_export.R
-│
-├── orchestrator/
-│   ├── stanoviste_load_inputs.R
-│   ├── stanoviste_input_validator.R
-│   ├── stanoviste_central_orchestrator.R
-│   ├── stanoviste_hodnoceni_inputs.R
-│   └── stanoviste_trend_workflow.R
-│
-└── io/
-    └── stanoviste_export.R
-```
+Otevřete `host_naturecz.Rproj` a spusťte čistou relaci R v kořeni repozitáře. Cesty v příkladech i konfiguraci jsou vztažené k tomuto adresáři. Funkce projektu se načítají přes `base::source()`. Potřebujete R s podporou `|>`, `dplyr` s funkcí `reframe()`, funkční `sf` s GDAL, GEOS a PROJ, `units` a balíčky z [konfigurace](../00_config/00_n2k_config.R). Konfigurace se pokouší chybějící balíčky instalovat, včetně `jonasgaigr/rn2kcz` z GitHubu. Pro paralelní běh připravte též `future` a `future.apply`.
 
-# Workflow pasek
+| Vstup | Kde ho ověřit | Co ovlivňuje |
+|---|---|---|
+| Polygony EVL, předměty ochrany | `evl` nebo `evl_sjtsk`, `sites_habitats` nebo `sites_habitats_evl` | Výběr dvojic, ořez a plocha EVL |
+| Vrstva mapování biotopů (VMB) | [load_vmb.R](../00_config/load_vmb.R), síťové SHP, DBF a doprovodné CSV | Původní mapování VMB1, první aktualizace VMB2, aktuální VMB0 |
+| Nálezy NDOP | `slozka_lokal` a soubory `export_redlist.csv`, `export_invaze.csv`, `export_expanze.csv` | Body druhů červeného seznamu, invazních a expanzních druhů |
+| Hranice a minimální plochy | `Data/Input/VMB_HraniceCR.shp` a `Data/Input/minimisize.csv` | Vnější mozaika, minimiareál, limity |
+| Celostátní rozlohy | `Outputs/Data/stanoviste/celkova_rozloha/stanoviste_rozloha_cr_a1.csv` | Jmenovatel relativní rozlohy. Zkontrolujte ročník, oba objekty `habitat_areas_2022` a `habitat_areas_a1` v konfiguraci čtou stejnou cestu. |
+| Cílové hodnoty a číselníky | `limity_stan` či `limity_stanoviste`, případně `Data/Input/limity_stanoviste.csv`, SDO II, údaje o orgánu ochrany přírody (OOP), číselníky habitatů a indikátorů | Volba limitu, interpretace a systémový export |
+| Výsledek pasek | `Outputs/Data/stanoviste/paseky/paseky_results_latest.csv` | Plocha pasek a holin v ha, počet segmentů |
 
-## `RUN_paseky.R`
+Samotný klon repozitáře k výpočtu nestačí. Před spuštěním ověřte lokální cesty, přístup k síti AOPK a rozsah oprávnění k citlivým nálezům. Na Linuxu nebo MetaCentru zkontrolujte i cesty začínající `S:/` a `//bali.nature.cz/`. Samotné `load_vmb()` čte také historické CSV pasek, i když pro hodnocení máte vlastní nový export. Konfigurace spouští celé skripty, takže například nedostupná druhová CSV mohou zastavit už inicializaci pasek.
 
-Soubor `R/01_stanoviste/RUN_paseky.R` je vstupním bodem pasekového workflow. Uživatel by za běžných okolností neměl ručně volat jednotlivé nízkoúrovňové funkce z ostatních skriptů. Pro běžnou práci má používat funkce definované právě v `RUN_paseky.R`.
+## První běh
 
-Důležitou vlastností tohoto runneru je lazy loading. Pouhé načtení `RUN_paseky.R` ještě nenačte všechny tři velké generace VMB. K jejich načtení dojde až při prvním skutečném požadavku na výpočet. Načtené vstupy lze navíc uchovat v interní cache a opakovaně je používat v jedné R session.
+### Paseky → stanoviště → hodnocení
 
-V současné podobě runner poskytuje dvě hlavní veřejné funkce: *run_paseky_once()* a *run_paseky_workflow()*. Samostatný wrapper *run_paseky_batch()* v `RUN_paseky.R` momentálně není; hromadný výpočet je součástí *run_paseky_workflow()* a interně jej provádí funkce *paseky_batch()*.
+Obě fáze spojuje soubor. `run_stanoviste_workflow()` začne výpočtem parametrů nad už připravenými pasekami. **Načtěte `RUN_stanoviste.R` až po exportu pasek.** V okamžiku načtení totiž vznikají `stanoviste_inputs` a `stanoviste_hodnoceni_inputs`. Pozdější změna CSV tyto objekty sama neaktualizuje.
 
-## *run_paseky_once()*
-
-*run_paseky_once()* slouží k výpočtu pasek pro jednu konkrétní kombinaci lokality a habitatu. Je vhodná zejména pro testování jednotlivých kombinací, ladění nebo kontrolu výsledků. Funkce neprovádí hromadný export ani nevytváří produkční soubor `paseky_results_latest.csv`.
-
-Argument `site_code` určuje kód hodnocené lokality, například konkrétní `SITECODE` EVL. Musí odpovídat lokalitě přítomné ve vstupní vrstvě site.
-
-Argument `hab_code` určuje kód habitatu, pro který se mají paseky spočítat. Pro nelesní habitat funkce prostorový výpočet pasek neprovádí a výsledné pasekové indikátory jsou nehodnotitelné. Vlastní paseková logika je určena především pro lesní habitaty, tedy Natura kódy začínající `9` a případně české lesní biotopy začínající `L`.
-
-Argument `force_reload` má výchozí hodnotu `FALSE`. Pokud je `FALSE`, může funkce použít vstupy již načtené a uložené v interní cache runneru. Pokud se nastaví na `TRUE`, vstupní VMB a ostatní data se načtou znovu. To se hodí například po změně vstupních dat během stejné R session.
-
-Funkce načte vstupy, připraví kandidátní dvojice VMB pomocí *paseky_select_pairs()* a následně zavolá *stanoviste_paseky()*. Výsledkem je agregovaný výsledek pro jedinou kombinaci `SITECODE × HABITAT_CODE`.
-
-## *run_paseky_workflow()*
-
-*run_paseky_workflow()* představuje standardní provozní způsob spuštění pasekového workflow. Načte vstupy, provede jejich validaci, spustí batch výpočet pro požadované kombinace a případně zapíše výsledky na disk.
-
-Argument `targets` určuje kombinace lokalit a habitatů, které se mají zpracovat. Očekává tabulku obsahující minimálně sloupce `SITECODE` a `HABITAT_CODE`. Výchozí hodnota je `NULL`. Pokud zůstane `NULL`, workflow použije standardní tabulku kombinací lokalit a habitatů dostupnou z konfigurace projektu. Pokud uživatel předá vlastní tabulku, vypočítají se pouze kombinace uvedené v této tabulce.
-
-Argument `output_dir` určuje adresář pro výstupy pasekového workflow. Výchozí hodnota je:
-
-```text
-Outputs/Data/stanoviste/paseky
-```
-
-Argument `calculation_date` určuje datum výpočtu, které se zapisuje do výstupu a používá se také v názvech archivních souborů. Výchozí hodnota je aktuální datum získané pomocí `Sys.Date()`.
-
-Argument `parallel` určuje, zda se jednotlivé kombinace site × habitat mohou počítat paralelně. Výchozí hodnota je `TRUE`.
-
-Argument `workers` určuje počet paralelních workerů. Výchozí hodnota je `NULL`. V takovém případě se počet workerů odvodí automaticky z dostupných CPU jader.
-
-Argument `parallel_plan` určuje způsob paralelizace. Podporované možnosti jsou:
-
-- `"multicore"`
-- `"multisession"`
-- `"sequential"`
-
-Pokud je hodnota `NULL`, workflow zvolí plán podle operačního systému. Na Windows se použije `multisession`, na ostatních systémech typicky `multicore`.
-
-`multicore` používá fork procesů. Je efektivní například při běhu R ze shellu na Linuxu, ale není doporučený uvnitř RStudia.
-
-`multisession` používá samostatné R procesy. Každý worker má vlastní R session, takže je obecně robustnější vůči prostředí, ve kterém se výpočet spouští.
-
-`sequential` vypne skutečnou paralelizaci a všechny targety zpracovává postupně.
-
-Argument `future_seed` se předává balíku `future.apply` a řídí práci s generátorem náhodných čísel při paralelním běhu. Výchozí hodnota `TRUE` zajišťuje korektní a reprodukovatelné zacházení s RNG streamy. Samotný výpočet pasek není primárně stochastický, ale nastavení je součástí obecné paralelní infrastruktury.
-
-Argument `stop_on_error` určuje, co se stane, pokud některá kombinace skončí chybou. Při `TRUE` workflow po dokončení batch části skončí chybou, pokud některý target selhal. Při `FALSE` se chyby uloží do logu a úspěšně spočítané kombinace mohou být vráceny spolu s nimi.
-
-Argument `write_results` určuje, zda se mají výsledky zapisovat na disk. Při `FALSE` se výpočet provede a výsledek se vrátí pouze jako R objekt.
-
-Argument `overwrite_archive` řídí přepis archivního souboru s konkrétním datem. Výchozí hodnota je `FALSE`, takže pokud archivní soubor pro dané datum již existuje, workflow jej nepřepíše. To chrání dřívější výpočet před neúmyslným nahrazením.
-
-Argument `allow_partial_export` určuje, zda je dovoleno exportovat neúplný výsledek, pokud některé targety v batch výpočtu selhaly. Výchozí hodnota `FALSE` export takového výsledku blokuje. Produkční `paseky_results_latest.csv` by proto za normálních okolností měl vzniknout pouze z kompletního výpočtu.
-
-Argument `force_reload` má stejný význam jako u *run_paseky_once()*. Při `TRUE` se vstupy načtou znovu bez použití cache.
-
-Návratovou hodnotou je list obsahující:
-
-- `result` — agregované výsledky pasek,
-- `log` — průběh jednotlivých targetů,
-- `selected_pairs` — skutečně zvolené páry VMB,
-- `settings` — informace o batch běhu,
-- `export` — manifest vytvořených výstupních souborů.
-
-# Vnitřní části pasekového workflow
-
-## *load_paseky_inputs()* — `paseky/paseky_load_inputs.R`
-
-Tato funkce připravuje kompletní vstupní data pro výpočet pasek. Jako jediná část nového systému současně pracuje se staršími generacemi VMB.
-
-Načítá VMB1, tedy původní mapování, VMB2 odpovídající Aktualizaci 1 a VMB0 odpovídající aktuálnímu VMB. Z jednotlivých generací získává jednak základní mapové vrstvy, jednak update vrstvy potřebné k identifikaci změn mezi mapováními.
-
-Současně sjednocuje názvy důležitých atributů, například `REGION_ID`, `DATUM` a `ROK_AKT`, připravuje jednoduchá metadata `REGION_ID × DATUM` a normalizuje tabulku targetů.
-
-Výstupem je pojmenovaný list s prostorovými daty, metadaty, targety a manifestem, který ukazuje původ jednotlivých vstupních objektů.
-
-## *paseky_validate_inputs()* — `paseky/paseky_input_validator.R`
-
-Funkce kontroluje strukturu pasekových vstupů ještě před zahájením vlastního výpočtu.
-
-Ověřuje například:
-
-- zda jsou prostorové vstupy objekty `sf`,
-- zda obsahují požadované sloupce,
-- zda základní VMB vrstvy obsahují například `HABITAT`, `BIOTOP`, `STEJ_PR`, `SEGMENT_ID`, `DATUM` a `REGION_ID`,
-- zda update vrstvy obsahují také `ROK_AKT`,
-- zda target tabulka obsahuje `SITECODE` a `HABITAT_CODE`,
-- zda targety nejsou duplicitní,
-- zda všechny požadované `SITECODE` skutečně existují ve vrstvě hodnocených lokalit.
-
-Pokud některá základní podmínka není splněna, workflow skončí ještě před časově náročným prostorovým výpočtem.
-
-## *paseky_select_pairs()* — `functions/FUN_paseky_select_pairs.R`
-
-Funkce připravuje kandidátní dvojice generací VMB, které mohou být později porovnávány.
-
-Uvažuje kombinace:
-
-- `VMB2_VMB0`
-- `VMB1_VMB2`
-- `VMB1_VMB0`
-
-Zároveň jim přiřazuje prioritu. Nejvyšší prioritu má porovnání VMB2 s aktuálním VMB0, poté VMB1 s VMB2 a až poslední možností je přímé porovnání VMB1 s VMB0.
-
-Tato funkce sama ještě nerozhoduje, který pár bude pro konkrétní místo skutečně použit. Vytváří pouze možné kandidáty podle dostupných `REGION_ID`.
-
-Definitivní volba se provádí až po reálném prostorovém výpočtu. Tím se zabrání situaci, kdy by byl pár vybrán pouze podle metadat, přestože v konkrétní lokalitě a habitatu nemá použitelný prostorový průnik.
-
-## *paseky_spat()* — `functions/FUN_paseky_spat.R`
-
-*paseky_spat()* provádí vlastní prostorové porovnání staršího a novějšího mapování.
-
-Pro konkrétní site, habitat, dvojici VMB a sadu `REGION_ID` vybere příslušné segmenty obou mapování a vypočte jejich skutečné prostorové průniky.
-
-Pro Natura lesní habitaty se ve starším mapování používají pouze lesní biotopy `L*`, čímž je zachována metodika původního workflow.
-
-Na novější vrstvě se podle kódu biotopu a roku aktualizace určí, zda konkrétní překryv představuje paseku. Mezi příslušné kategorie patří například `LP` a `X10`, případně `X11`, `X12A` a `X12B` v odpovídajícím období aktualizace.
-
-Z plochy geometrického průniku a hodnot `STEJ_PR` obou mapování se vypočte efektivní plocha daného průniku. Současně se identifikuje, zda překryv splňuje definici holiny.
-
-Výsledkem je detailní `sf` objekt jednotlivých průniků, nikoliv ještě finální souhrnná tabulka.
-
-## *stanoviste_paseky()* — `functions/FUN_stanoviste_paseky.R`
-
-Tato funkce řídí celý pasekový výpočet pro jednu kombinaci `SITECODE × HABITAT_CODE`.
-
-Nejprve zjistí relevantní `REGION_ID` zasahující lokalitu. Následně spočítá všechny kandidátní dvojice mapování, pro které mohou existovat data.
-
-Teprve po reálném prostorovém výpočtu zkontroluje časovou posloupnost mapování pomocí podmínky:
-
-```text
-DATUM_NEW > DATUM_OLD
-```
-
-Pro každý `REGION_ID` následně vybere jeden skutečně použitý pár. Prioritu má:
-
-1. `VMB2_VMB0`
-2. `VMB1_VMB2`
-3. `VMB1_VMB0`
-
-Vybraný pár tedy není určen pouze dostupností metadat, ale také existencí konkrétního prostorového výsledku pro danou kombinaci site × habitat × region.
-
-Nakonec předá vybrané průniky funkci *paseky_sum()*.
-
-## *paseky_sum()* — `functions/FUN_paseky_sum.R`
-
-Funkce převádí prostorový detail pasek na jednoduchou tabulku pro jednu kombinaci site × habitat.
-
-Vypočítá:
-
-- `ROZLOHA_PASEKY`
-- `ROZLOHA_HOLINY`
-- `POCET_SEGMENTU_PASEKY`
-
-Rozlohy jsou vráceny v hektarech.
-
-`POCET_SEGMENTU_PASEKY` je založen na počtu unikátních `SEGMENT_ID_NEW`, tedy na segmentech novějšího mapování.
-
-U nelesních habitatů jsou pasekové parametry `NA`.
-
-U lesního habitatu, ve kterém nebyla nalezena žádná paseka, jsou výsledné hodnoty:
-
-```text
-ROZLOHA_PASEKY = 0
-ROZLOHA_HOLINY = 0
-POCET_SEGMENTU_PASEKY = 0
-```
-
-## *paseky_batch()* — `functions/FUN_paseky_batch.R`
-
-*paseky_batch()* obaluje výpočet jedné kombinace a umožňuje jej spustit pro větší množství targetů.
-
-Před samotným batch výpočtem připraví kandidátní dvojice VMB pouze jednou za celý běh. Pro každou lesní lokalitu také předpočítá relevantní `REGION_ID`, aby se stejná prostorová operace neopakovala pro každý habitat zvlášť.
-
-Potom spouští *stanoviste_paseky()* pro jednotlivé kombinace.
-
-Funkce podporuje sekvenční i paralelní výpočet a pro každý target vytváří samostatný log obsahující mimo jiné:
-
-- `.target_id`
-- `SITECODE`
-- `HABITAT_CODE`
-- `status`
-- `elapsed_sec`
-- `error_message`
-
-Vedle agregovaných výsledků vrací také tabulku skutečně použitých VMB párů.
-
-## *paseky_export()* — `paseky/paseky_export.R`
-
-Tato funkce ukládá výsledky pasekového workflow.
-
-Vytváří archivní soubor:
-
-```text
-paseky_results_YYYYMMDD.csv
-```
-
-a současně aktualizuje stabilní produkční soubor:
-
-```text
-paseky_results_latest.csv
-```
-
-Právě `paseky_results_latest.csv` je vstupem hlavního workflow stanovišť.
-
-Kromě toho zapisuje také:
-
-```text
-paseky_log_YYYYMMDD.csv
-paseky_selected_pairs_YYYYMMDD.csv
-```
-
-Soubor `paseky_selected_pairs_YYYYMMDD.csv` umožňuje zpětně dohledat, která dvojice VMB byla použita pro konkrétní kombinaci site, habitatu a regionu.
-
-Pokud batch obsahuje chyby, export neúplné tabulky je standardně zablokován.
-
-Soubor `latest` se zapisuje nejprve do dočasného souboru a teprve poté se přejmenuje. Tím se snižuje riziko, že po přerušeném zápisu zůstane poškozený produkční vstup.
-
-# Hlavní workflow hodnocení stanovišť
-
-## `RUN_stanoviste.R`
-
-Soubor `R/01_stanoviste/RUN_stanoviste.R` je hlavním uživatelským vstupem pro výpočet stanovišť.
-
-Na rozdíl od `RUN_paseky.R` se při jeho načtení rovnou připravují vstupy hlavního workflow. Skript načte potřebné výpočetní, orchestrující a exportní funkce, zavolá *load_stanoviste_inputs()* a připraví také pomocné vstupy pro následné hodnocení a export.
-
-Runner poskytuje tři hlavní veřejné funkce:
-
-- *run_stanoviste_once()*
-- *run_stanoviste_batch()*
-- *run_stanoviste_workflow()*
-
-Rozdíl mezi nimi je důležitý.
-
-*run_stanoviste_once()* a *run_stanoviste_batch()* počítají pouze surové parametry stanovišť.
-
-Teprve *run_stanoviste_workflow()* pokračuje vyhodnocením stavu, případným výpočtem trendu a exportem.
-
-## *run_stanoviste_once()*
-
-*run_stanoviste_once()* je nejjednodušší způsob výpočtu jedné kombinace lokality a habitatu.
-
-Volá centrální funkci *stanoviste_eval()* a vrací raw parametry. Neprovádí hodnocení stavu, trend ani export.
-
-Argument `site_code` určuje jednu hodnocenou lokalitu.
-
-Argument `hab_code` určuje jeden habitat.
-
-Argument `return_components` má výchozí hodnotu `FALSE`.
-
-Při `FALSE` funkce vrátí pouze jeden výsledný řádek se všemi raw parametry.
-
-Při `TRUE` vrátí detailnější list, ve kterém je výsledný spojený řádek a současně samostatné výstupy:
-
-- pasek,
-- klíčových parametrů,
-- druhových parametrů,
-- prostorových parametrů.
-
-Tato možnost je vhodná hlavně pro debugging a kontrolu toho, která výpočetní komponenta vytvořila konkrétní hodnotu.
-
-Typické použití:
+Následující příklad projde obě fáze sekvenčně pro všechny předměty jedné EVL. Spusťte ho v samostatné pracovní kopii se vstupními daty. Kontrola chrání existující společný soubor `latest`. Máte-li už kompletní paseky, přejděte na následující příklad.
 
 ```r
-result <- run_stanoviste_once(
-  site_code = "CZ0414127",
-  hab_code = "9130"
+base::source("R/01_stanoviste/RUN_paseky.R")
+cil <- "CZ0414127"
+targets <- get_paseky_inputs()$targets |>
+  dplyr::filter(SITECODE == cil) |>
+  dplyr::distinct(SITECODE, HABITAT_CODE)
+base::stopifnot(base::nrow(targets) > 0L)
+
+latest <- "Outputs/Data/stanoviste/paseky/paseky_results_latest.csv"
+base::stopifnot(!base::file.exists(latest))
+p <- run_paseky_workflow(
+  targets = targets, parallel = FALSE, write_results = TRUE
 )
+base::stopifnot(base::all(p$log$status == "ok"), base::file.exists(latest))
+base::print(p$export)
+
+base::source("R/01_stanoviste/RUN_stanoviste.R")
+chybi <- dplyr::anti_join(
+  targets, stanoviste_inputs$tables$paseky,
+  by = base::c("SITECODE", "HABITAT_CODE")
+)
+base::stopifnot(base::nrow(chybi) == 0L)
+
+vysledek <- run_stanoviste_workflow(
+  targets = targets, parallel = FALSE,
+  calculate_trend = FALSE, write_results = FALSE
+)
+base::stopifnot(base::nrow(vysledek$result) == base::nrow(targets))
+vysledek$result |>
+  dplyr::select(SITECODE, HABITAT_CODE, ROZLOHA, ROZLOHA_STAV,
+                KVALITA, KVALITA_STAV, CELKOVE_HODNOCENI)
 ```
 
-## *run_stanoviste_batch()*
+`write_results = FALSE` u stanovišť ponechá hodnocení v paměti. U pasek je v tomto příkladu zápis zapnutý kvůli předání dat. Pro úplnou aktualizaci použijte všechny řádky `get_paseky_inputs()$targets`. Export vždy nahrazuje celý `latest`, řádky se nepřipojují. `overwrite_archive = FALSE` chrání datovaný archiv, nikoli obsah `latest` z jiného dne.
 
-*run_stanoviste_batch()* počítá raw parametry pro více kombinací lokalit a habitatů. Je to uživatelský wrapper nad funkcí *stanoviste_batch()*.
+### Pokračování z hotových pasek
 
-Argument `targets` je povinný a musí obsahovat tabulku kombinací s minimálně dvěma sloupci:
-
-```text
-SITECODE
-HABITAT_CODE
-```
-
-Každý řádek představuje jednu samostatně hodnocenou kombinaci.
-
-Argument `parallel` určuje, zda se jednotlivé kombinace mají spustit paralelně. Výchozí hodnota je `FALSE`, takže bez explicitního požadavku je batch sekvenční.
-
-Argument `workers` určuje počet workerů. Pokud je `NULL`, počet workerů odvodí paralelní backend automaticky.
-
-Argument `parallel_plan` má ve wrapperu výchozí hodnotu `"multisession"`.
-
-Podporované možnosti jsou:
-
-- `"multisession"`
-- `"multicore"`
-- `"sequential"`
-
-`multisession` používá samostatné R procesy a je vhodný i v prostředích, kde fork není bezpečný.
-
-`multicore` používá forkované procesy a je praktický zejména při spuštění R mimo RStudio na Linuxu.
-
-`sequential` výpočet skutečně neparalelizuje.
-
-Argument `future_seed` se předává `future.apply::future_lapply()` a standardně je `TRUE`.
-
-Argument `return_components` řídí, zda se mají uchovávat samostatné komponenty každého targetu.
-
-Při `FALSE` jsou vráceny pouze výsledné raw řádky, log a nastavení batch běhu.
-
-Při `TRUE` se kromě výsledků zachovají také vnitřní výstupy *stanoviste_eval()* pro jednotlivé targety. To výrazně zvyšuje objem vraceného objektu, ale je užitečné při ladění.
-
-Argument `stop_on_error` má výchozí hodnotu `TRUE`.
-
-Pokud některý target selže, batch po dokončení vyhodí chybu.
-
-Při `FALSE` se chyba pouze zaznamená v logu a ostatní targety mohou být zpracovány.
-
-Výstupem je list obsahující:
-
-- `results`
-- `log`
-- případně `components`
-- `settings`
-
-Typické použití:
+V nové relaci ověřte původ souboru v manifestu. Pokud výchozí CSV chybí, režim po lokalitách zkusí starší `vmb_paseky_file`. Následující kontrola tomuto náhradnímu načtení předejde.
 
 ```r
+base::stopifnot(base::file.exists(
+  "Outputs/Data/stanoviste/paseky/paseky_results_latest.csv"
+))
+base::source("R/01_stanoviste/RUN_stanoviste.R")
+base::print(stanoviste_inputs$manifest)
+targets <- stanoviste_inputs$tables$paseky |>
+  dplyr::distinct(SITECODE, HABITAT_CODE)
+base::stopifnot(base::nrow(targets) > 0L)
+s <- targets$SITECODE[[1L]]
+h <- targets$HABITAT_CODE[[1L]]
+jeden <- run_stanoviste_once(s, h, return_components = TRUE)
+base::print(jeden$result)
+base::print(jeden$prostor)
+```
+
+Tady vybíráme jen dvojice obsažené v exportu. Při kontrole úplnosti vůči předmětům ochrany porovnejte export s nezávislým seznamem z konfigurace pomocí `anti_join()` jako výše. Jednu dvojici lze z příkazové řádky spočítat i přes `Rscript R/01_stanoviste/RUN_stanoviste.R CZ0414127 9130`. Vypíše surové parametry. Při načítání tohoto skriptu z jiného neinteraktivního skriptu pozor na vlastní argumenty příkazové řádky, které vstupní skript převezme.
+
+### Paralelní dávka
+
+Obě dávkové funkce rozdělí cíle podle `SITECODE`. Jeden proces načte výřez lokality a postupně zpracuje její habitaty. U jedné EVL se tedy ani deset habitatů nerozdělí mezi deset procesů. Po výpočtu se pořadí dohledá přes `.target_id`. Hodnocení, trend a export navazují po spojení výsledků.
+
+```r
+# Navazuje na hotové paseky. Vybereme nejvýše tři EVL.
+vyber <- utils::head(base::unique(targets$SITECODE), 3L)
+davka <- dplyr::filter(targets, SITECODE %in% vyber)
+
+# Volitelná kontrola nového výpočtu pasek bez změny uložených dat.
+base::source("R/01_stanoviste/RUN_paseky.R")
+kontrola <- run_paseky_workflow(
+  targets = davka, parallel = TRUE, workers = 2L,
+  parallel_plan = "multisession", write_results = FALSE
+)
+base::print(kontrola$selected_pairs)
+
+# Stanoviště používají dříve načtené paseky.
 batch <- run_stanoviste_batch(
-  targets = targets,
-  parallel = TRUE,
-  workers = 8,
-  parallel_plan = "multisession",
-  stop_on_error = TRUE
+  targets = davka, parallel = TRUE, workers = 2L,
+  parallel_plan = "multisession", stop_on_error = FALSE
 )
+base::print(batch$settings)
+dplyr::filter(batch$log, status == "error")
 ```
 
-## *run_stanoviste_workflow()*
+| Nastavení | Paseky | Stanoviště |
+|---|---|---|
+| `parallel` | Výchozí `TRUE` | Ve funkcích `run_stanoviste_*` pro dávky výchozí `FALSE`. Přímé `stanoviste_batch()` má `TRUE`. |
+| `parallel_plan` | `NULL` vybírá na Windows `multisession`, jinak `multicore` | Ve veřejných dávkových funkcích výchozí `"multisession"` |
+| `workers` | Při `NULL` se odvozuje z dostupných jader | Totéž. Počet procesů volte podle dostupné RAM. |
+| `future_seed` | Výchozí `TRUE` pro `future.apply` | Totéž |
+| `stop_on_error` | Výchozí `TRUE` vyvolá chybu při neúspěšné dávce | Totéž. Pro diagnostiku použijte `FALSE` a zkontrolujte `log$error_message`. |
 
-*run_stanoviste_workflow()* je hlavní produkční funkce. Je určena pro standardní výpočet výsledků stanovišť, jejich vyhodnocení, volitelný trend a export.
+`parallel = FALSE` vynutí sekvenční běh. `multisession` vytváří samostatné relace R, `multicore` využívá větvení procesu na podporovaných systémech. Před volbou druhé možnosti ověřte `future::supportsMulticore()`. Pro opakování problematické kombinace použijte `run_stanoviste_once()`. Přímá funkce `stanoviste_batch()` má na rozdíl od `run_stanoviste_batch()` výchozí `stop_on_error = FALSE`. Při chybě celé dávky ještě před rozdělením úloh zkontrolujte konfiguraci a typ geometrie nálezů.
 
-Argument `targets` je povinná tabulka kombinací `SITECODE × HABITAT_CODE`, které se mají spočítat.
+## Paseky
 
-Argument `previous_results` umožňuje předat historický výsledek přímo jako R tabulku.
+### Od výřezu VMB k jednomu řádku
 
-Může jít o raw nebo již vyhodnocený široký dataset. Pokud jde o raw výsledek, trendová větev jej před porovnáním sama vyhodnotí pomocí *stanoviste_hodnoceni()*.
+1. `RUN_paseky.R` zpřístupní funkce. `get_paseky_inputs()` volá `load_paseky_inputs()` a `paseky_validate_inputs()`. Sjednotí názvy klíčů, vynechá prázdné hodnoty, odstraní duplicity a ověří existenci EVL. Bez vlastních `targets` může použít uložené vstupy. `run_paseky_once()` uchovává i poslední lesní lokalitu. Po změně dat použijte `force_reload = TRUE`.
+2. `is_paseky_forest()` rozhoduje podle prvního znaku kódu (`9` nebo `L`). Dávka bez lesního cíle v dané EVL pro ni vůbec nečte VMB. Pro ostatní EVL volá `paseky_batch()` funkci `load_paseky_site()` jednou na lokalitu.
+3. `make_wkt_site(site, buffer_m = 500)` převede všechny části EVL do EPSG:5514, vytvoří obdélníkovou obálku a rozšíří každou stranu o 500 m. `load_vmb(vmb_x, wkt_filter = wkt)` předá obálku do `sf::st_read()` a přes GDAL VRT a SQL vybere z DBF atributy příslušných `SEGMENT_ID`. Při prázdném filtru se čtou celé vrstvy. Přesná hranice EVL se uplatní až při průniku.
+4. `stanoviste_paseky()` zavolá `paseky_spat()` pro tři dvojice. Ze starší vrstvy bere lesní biotopy daného habitatu, případně přímo český kód biotopu. Z nové vrstvy vybírá segmenty s okrskem `REGION_ID`. Obě mapování ořízne sjednocenou EVL a ponechá polygonové průniky.
+5. Pro každou dvojici v rámci EVL, habitatu a okrsku porovná maxima `DATUM_NEW` a `DATUM_OLD`. Obě musí existovat a novější musí být **striktně větší**. Z přípustných párů vybere první v pořadí `VMB2_VMB0`, `VMB1_VMB2`, `VMB1_VMB0`. Jde o výběr za okrsek, podmínka se nevyhodnocuje zvlášť pro každý průnik. Dřívější `paseky_select_pairs()` se již nevolá.
+6. `paseky_sum()` sečte příspěvky vybraných dvojic za celou EVL a habitat. Vrací `ROZLOHA_PASEKY` a `ROZLOHA_HOLINY` v ha a počet různých neprázdných `SEGMENT_ID_NEW` s pasekou v `POCET_SEGMENTU_PASEKY`.
 
-Argument `previous_source` je alternativa k `previous_results`.
+**Příklad výběru.** Pokud jsou data mapování postupně 2004, 2014 a 2014, porovnání VMB2 s VMB0 odpadne. Mají-li obě zbývající dvojice průnik, vyhraje VMB1 s VMB2. Proto při kontrole nulového výsledku prohlédněte i `selected_pairs`. U lesa může nula znamenat také absenci použitelné dvojice. Nelesní cíl má vlastní řádek se třemi `NA`.
 
-Umožňuje zadat cestu nebo URL k historickému CSV. Funkce *stanoviste_load_previous()* umí načíst:
+**Příklad plochy.** Příspěvek je plocha průniku v m² × `STEJ_PR_ORIG / 100` × `STEJ_PR_UPDATE / 100`. Průnik 20 000 m² při zastoupení 80 % a 75 % přispěje 12 000 m², tedy 1,2 ha. Pasekou jsou `LP` a `X10`, v letech `ROK_AKT_UPDATE` 2007–2012 také `X11`, `X12A` a `X12B`. Holinou je paseka s váženou plochou jednotlivého průniku **nad** 10 000 m². Přesně 1 ha podmínku nesplní.
 
-- lokální CSV,
-- raw GitHub URL,
-- běžnou GitHub `blob` URL.
-
-`previous_results` a `previous_source` se nemají používat současně.
-
-Argument `calculate_trend` řídí, zda se má trend skutečně počítat.
-
-Výchozí hodnota je `NULL`, což znamená automatický režim.
-
-Pokud je předáno `previous_results` nebo `previous_source`, trend se automaticky aktivuje.
-
-Pokud není předán žádný historický výsledek, trend se nepočítá.
-
-Hodnotou `TRUE` lze trend explicitně vynutit. V tom případě ale musí být k dispozici `previous_results` nebo `previous_source`.
-
-Hodnotou `FALSE` lze trend naopak explicitně vypnout i v případě, že historický výsledek byl zadán.
-
-Argument `period_id` slouží především k označování výstupních souborů.
-
-Výchozí hodnota je dvouciferné označení aktuálního roku. `period_id` nemění metodiku výpočtu, ale vstupuje do názvů archivních výsledků.
-
-Argument `assessment_year` určuje rok hodnocení používaný zejména v názvu systémového N2K exportu.
-
-Výchozí hodnota je aktuální kalendářní rok.
-
-Argument `output_dir` určuje adresář, do kterého se zapíší všechny výstupy hlavního workflow.
-
-Výchozí hodnota je:
-
-```text
-Outputs/Data/stanoviste
-```
-
-Argument `write_results` určuje, zda se mají výsledky zapisovat na disk.
-
-Při `FALSE` se celý výpočet včetně hodnocení a případného trendu provede, ale nic se neexportuje.
-
-Argument `overwrite` řídí, zda mohou být nahrazeny již existující výstupní soubory.
-
-Výchozí hodnota `FALSE` chrání existující exporty před náhodným přepsáním.
-
-Argument `parallel` řídí paralelní běh raw batch části.
-
-Výchozí hodnota je `FALSE`.
-
-Argument `workers` určuje počet paralelních workerů.
-
-Argument `parallel_plan` určuje backend paralelizace raw výpočtu.
-
-Výchozí hodnota je `"multisession"`.
-
-Podporované možnosti jsou:
-
-- `"multisession"`
-- `"multicore"`
-- `"sequential"`
-
-Argument `future_seed` řídí RNG handling v paralelní části stejně jako u *run_stanoviste_batch()*.
-
-Argument `return_components` má širší dopad než u samotného batch runneru.
-
-Při `TRUE` jsou do výsledného listu přidány detailní informace z batch výpočtu a z trendové větve. U trendu lze pak získat například detailní porovnání aktuální a historické hodnoty každého indikátoru.
-
-Při běžném produkčním běhu není tato podrobnost nutná a lze ponechat `FALSE`.
-
-Argument `stop_on_error` určuje chování batch části při chybách jednotlivých targetů.
-
-Při výchozím `TRUE` chyba některého targetu zablokuje pokračování workflow.
-
-Při `FALSE` lze získat částečný raw výsledek a log, ale u produkčního výpočtu je vhodné tuto možnost používat opatrně.
-
-Návratovou hodnotou *run_stanoviste_workflow()* je list obsahující:
-
-- `result` — finální výsledek po případném doplnění trendu,
-- `raw` — původní vypočtené parametry,
-- `evaluated` — výsledek po vyhodnocení stavu,
-- `batch_log` — log jednotlivých targetů,
-- `export` — manifest vytvořených souborů.
-
-Pokud je `return_components = TRUE`, přidávají se také:
-
-- `batch` — detailní objekt batch výpočtu,
-- `trend` — detailní objekt trendové větve.
-
-Typický běh bez trendu může vypadat například:
+### Kontrola jedné lesní dvojice
 
 ```r
-result <- run_stanoviste_workflow(
-  targets = targets,
-  parallel = TRUE,
-  workers = 8,
-  parallel_plan = "multisession"
+base::source("R/01_stanoviste/RUN_paseky.R")
+les <- run_paseky_once(site_code = "CZ0414127", hab_code = "9130")
+vstup <- get_paseky_inputs()
+lok <- load_paseky_site(vstup$data, "CZ0414127")
+detail <- stanoviste_paseky(
+  hab_code = "9130", site_code = "CZ0414127", site = lok$site,
+  vmb1_base = lok$vmb1_base, vmb2_base = lok$vmb2_base,
+  vmb2_update = lok$vmb2_update, vmb0_update = lok$vmb0_update,
+  return_selected_pairs = TRUE
 )
+base::print(detail$selected_pairs)
+
+# Diagnostika jednoho páru před výběrem vítězů podle okrsků.
+prunik <- paseky_spat(
+  hab_code = "9130", site_code = "CZ0414127", site = lok$site,
+  vmb_old = lok$vmb2_base, vmb_new = lok$vmb0_update, pair = "VMB2_VMB0"
+)
+paseky_sum("9130", "CZ0414127", paseky_detail = prunik)
 ```
 
-Běh s trendem může použít například:
+Poslední součet platí pouze pro zkoumanou dvojici. Pro návazné hodnocení použijte `detail$result` nebo výsledek celého běhu. `paseky_export()` přijímá přímo výstup `paseky_batch()` s položkou `results`. Veřejná funkce `run_paseky_workflow()` ji přejmenovává na `result`.
+
+## Parametry stanoviště
+
+### Příprava lokality a předání dat
+
+`load_stanoviste_inputs()` vrací `data` (EVL, VMB, hranice ČR), `tables` (paseky, plochy, minimiareály a nálezy), `manifest` a volitelně `config_env`. Při přímém volání má `vmb_by_site = FALSE` a načte celou aktuální VMB. `RUN_stanoviste.R` nastaví `vmb_by_site = TRUE` a `keep_config_env = TRUE`. V takovém případě je počáteční `data$vmb` prázdné (`NULL`) a `data$vmb_root` určuje kořen projektu.
+
+V dávce provede `stanoviste_species_subset()` ještě před rozdělením úloh společný výběr tří bodových vrstev NDOP. Bod musí ležet alespoň v jedné rozšířené obálce cílových EVL včetně okraje. Porovnání souřadnic probíhá v EPSG:5514. Výběr zachová původní řádky, jejich pořadí i opakované nálezy. Překryv obálek řádek nezdvojí. Vstup musí mít známé CRS a geometrii `POINT`. Při samostatném `run_stanoviste_once()` tento dávkový předvýběr neprobíhá.
+
+`stanoviste_site_data()` opraví geometrii EVL, sjednotí více částí a při sjednocení přepočte `SHAPE_AREA`. Pro lokalitu načte VMB0 s přesahem 500 m. `stanoviste_normalize_vmb()` sjednotí identifikátor objektu, textové kódy a datum. `run_stanoviste_once()` uchovává poslední lokalitu v paměti. Při změně vstupů načtěte znovu vstupní skript.
+
+`stanoviste_eval()` zavolá `stanoviste_validate_inputs()`, vybere právě jeden řádek pasek a připraví `vmb_target`. Funkce `stanoviste_vmb_target()` nejprve filtruje `HABITAT`, pak provede průnik s EVL, vybere plošné části a dopočte `plo_bio_m2_site = AREA_real × STEJ_PR / 100`. Všechny tři bloky dostanou stejný výřez. Celá místní `vmb` zůstává k dispozici kvůli okolním biotopům.
+
+### Samostatný výpočet tří bloků
+
+Příklad používá `s`, `h` a `stanoviste_inputs` z části o hotových pasekách. Po přípravě objektů `d`, `tab`, `pas`, `g` a `v` stačí spustit jen požadovaný blok. Výpočty jednotlivých indikátorů uvnitř bloku sdílejí mezivýsledky. Pro jediný indikátor vyberte odpovídající sloupec.
 
 ```r
-result <- run_stanoviste_workflow(
-  targets = targets,
-  previous_source = "historicky_results_habitats.csv",
-  calculate_trend = TRUE,
-  parallel = TRUE,
-  workers = 8,
-  parallel_plan = "multisession"
+d <- stanoviste_site_data(stanoviste_inputs$data, s)
+tab <- stanoviste_inputs$tables
+stanoviste_validate_inputs(hab_code = h, site_code = s, data = d, tables = tab)
+pas <- dplyr::filter(tab$paseky, SITECODE == s, HABITAT_CODE == h)
+base::stopifnot(base::nrow(pas) == 1L)
+g <- sf::st_geometry(d$site)
+v <- stanoviste_vmb_target(vmb = d$vmb, site_geom = g, hab_code = h)
+
+klic <- stanoviste_klic(
+  hab_code = h, site_code = s, vmb = d$vmb, vmb_target = v,
+  site = d$site, paseky = pas, habitat_areas = tab$habitat_areas
+)
+dplyr::select(klic, ROZLOHA, KVALITA, TYPICKE_DRUHY)
+
+druhy <- stanoviste_druhy(
+  hab_code = h, site_code = s, vmb = d$vmb, vmb_target = v,
+  site = d$site, paseky = pas, red_list_species = tab$red_list_species,
+  invasive_species = tab$invasive_species, expansive_species = tab$expansive_species
+)
+dplyr::select(druhy, INVASIVE, INVASIVE_LIST)
+
+prostor <- stanoviste_prostor(
+  hab_code = h, site_code = s, vmb = d$vmb, vmb_target = v,
+  site = d$site, site_geom = g, paseky = pas,
+  minimisize = tab$minimisize, czechia_line = d$czechia_line
+)
+dplyr::select(prostor, MINIMIAREAL, MINIMIAREAL_JADRA, MOZAIKA_FIN)
+```
+
+Při společném výpočtu `stanoviste_eval()` ověří jeden řádek každé komponenty a oba klíče. Rozpětí dostupných konečných hodnot `ROZLOHA` smí být nejvýše 10⁻⁶ ha, rozdíl výměr pasek nejvýše 10⁻⁸ ha. Poté spojí výsledky podle obou kódů. U dávky s `return_components = TRUE` najdete rozpis v `batch$components` pod jménem `SITECODE__HABITAT_CODE`.
+
+### Klíčové parametry
+
+`stanoviste_klic()` přičte k součtu vážených ploch segmentů plochu pasek. Výsledek v ha tvoří `ROZLOHA`. Plocha pasek vstupuje i do jmenovatele vah. Například 8 ha mapovaného stanoviště a 2 ha pasek dává rozlohu 10 ha a segment o 1 ha má váhu 0,1.
+
+| Výstup | Výklad |
+|---|---|
+| `KVALITA` | Třídy 1–4 získají skóre 3, 2, 1, 0. U `W` v DG či RB, chybějící kvality nebo nuly je skóre 0. Výsledek je 4 minus plošně vážený součet skóre. Nižší hodnota je příznivější. |
+| `TYPICKE_DRUHY`, `REPRE`, `REPRE_SDF` | Vycházejí z atributů TD, RB a degradace. Typické druhy se odvozují z mapování, jejich výpočet nevyžaduje seznam bodových nálezů. |
+| `CONSERVATION`, `DEGREE_OF_CONSERVATION`, `GOOD_DOC_AREA_HA` | Zachovalost, vážený podíl a plocha v ha se strukturou a funkcemi SF v kategoriích P nebo MP. U jednotlivých ukazatelů se liší pravidla pro W a chybějící údaje. |
+| `MRTVE_DREVO`, `KALAMITA_POLOM` | Vážené skóre z MD pro kódy začínající `9`, jinak `NA`. |
+| `SITE_AREA_PERC`, `RELATIVE_AREA_PERC` | Procento z plochy EVL, respektive z celostátní plochy daného habitatu. |
+| `W_AREA_*`, `PASEKY_AREA_*`, `DEGRAD_AREA_*` | Plochy a procenta pro DG nebo RB rovné W, pro paseky a pro jejich součet. |
+| `PERC_0`, `PERC_1`, `PERC_2`, `DATE_*` | Podíly podle `ROK_AKT.y` (0, 1–2012, 2013–2025) a minimum, maximum, průměr a medián data mapování. Před použitím novějších mapování ověřte pevnou horní mez 2025. |
+
+### Druhové indikátory
+
+`stanoviste_druhy()` vybírá nálezy prostorově nad cílovými segmenty. Při nekladné nebo chybějící celkové ploše vrátí chybějící druhové hodnoty.
+
+- **Červený seznam.** `RED_LIST` je čtyřnásobek počtu unikátních druhů dělený přirozeným logaritmem celkové plochy v m², nejvýše 10. Bez segmentu s `FSB_EVAL != "X"` je výsledek `NA`. Seznam je v `RED_LIST_SPECIES`.
+- **Invazní druhy.** Pro `6510` a `T1.1` se vynechá *Arrhenatherum elatius*. Výstup tvoří `INVASIVE` a `INVASIVE_LIST`.
+- **Expanzní druhy.** Před průnikem se ponechají pouze pokryvnosti `POKRYVN` 3, 4 a 5. Výstup tvoří `EXPANSIVE` a `EXPANSIVE_LIST`.
+
+Pro poslední dvě skupiny musí datum začátku nálezu `DATUM_OD` dosáhnout alespoň data mapování segmentu `DATUM`. Za každou dvojici `VMB_OBJECTID × DRUH` se nejprve vybere nejnovější záznam a až poté se uplatní `NEGATIVNI == 0`. Novější negativní záznam tedy potlačí starší pozitivní nález. Do procenta zasažené plochy vstupuje plocha objektu jen jednou, i při nálezu několika druhů. Ukazatel vyjadřuje podíl plochy segmentů s nálezem, nikoli odhad pokryvnosti druhu.
+
+### Minimiareál a mozaika
+
+`stanoviste_prostor()` pracuje v metrickém souřadnicovém systému.
+
+- **Minimiareál.** Vynechá segmenty s W v DG nebo RB. Pomocí `sf::st_is_within_distance(..., dist = 50)` spojí segmenty vzdálené nejvýše 50 m včetně řetězců sousedů. Skupina splní minimum při součtu vážených ploch alespoň rovném prahu. Biotopové výjimky v m² jsou V6 500, M2.2 1 000, M3 2 000, M2.1 a M2.3 7 000, M4.2 300 a M4.3 500. Jinak se hledá hodnota pro biotop a následně habitat. Z použitelných prahů přítomných biotopů se vezme maximum. `MINIMIAREAL_HODNOTA` udává práh v ha, `MINIMIAREAL_JADRA` počet vyhovujících skupin a `MINIMIAREAL` jejich procento z celkové plochy stanoviště.
+- **Vnitřní mozaika.** `MOZAIKA_VNITRNI` je 100 minus procento plochy cílových segmentů s výskytem X v `BIOTOP_SEZ`.
+- **Vnější mozaika.** Hranice se odvodí až po sjednocení cílových ploch se známým `FSB_EVAL` odlišným od X. V okolí do 500 m se vyloučí chybějící FSB, X, `-`, `-1`, stejný habitat a vlastní identifikátory segmentů. Přírodní soused s `HABITAT = NA` zůstává. Sjednocení sousedů brání opakovanému zápočtu téhož kontaktu. `MOZAIKA_VNEJSI` je 100 × délka kontaktu s přírodními sousedy / (celkový obvod − délka souběhu se státní hranicí). Výsledek je omezen na 0–100 %. Bez známého obvodu je `NA`.
+- **Výběr výsledku.** `PERC_SPAT` udává procento plochy s dostupným `FSB_EVAL` odlišným od X. Při alespoň 25 % se do `MOZAIKA_FIN` převezme vnější mozaika, pod touto mezí vnitřní. Při neznámém podílu je výsledek `NA`.
+
+> **Pozor na jednotky minimiareálu.** [Konfigurace](../00_config/03_n2k_data_stanoviste.R) agreguje `MINIMISIZE` za habitat a dělí hodnotu 10 000. [Prostorová funkce](functions/FUN_stanoviste_prostor.R) přebírá výsledek jako m² a při výpisu v ha dělí znovu. Pro `9130` má [zdrojové CSV](../../Data/Input/minimisize.csv) 400 000 m², tedy 40 ha. Standardní cesta tak porovnává plochu skupiny s 40 m² a vrací `MINIMIAREAL_HODNOTA = 0,004` ha. Pevné biotopové výjimky touto cestou neprocházejí. Před interpretací ověřte práh, počet jader a procento. Pro opravu je třeba oddělit jednotky prostorového výpočtu od limitů hodnocení v ha a doplnit regresní test. Změna společné tabulky by ovlivnila obě části.
+
+## Hodnocení a trend
+
+### Od parametrů k výslednému stavu
+
+`stanoviste_get_hodnoceni_inputs()` připraví limity, minimální rozlohy, kontext EVL (`oop`, `pracoviste`), seznam SDO II a číselníky pro export. `stanoviste_hodnoceni()` pracuje se širokou tabulkou. Celkový stav určují **rozloha a kvalita**. Ostatní indikátory pomáhají výsledek interpretovat.
+
+Funkce nejprve určí zdroj a potom použitý limit. Záleží na pořadí pravidel pro expertní hodnoty, SDF, VMB, SDO II, příslušný OOP a minimiareál. Například pro zdroj `MINIMI` použije u kvality hranici 2 a u rozlohy minimální výměru, pokud se neuplatní dřívější výjimka. Pro `CZ0514672` má rozloha zvláštní pravidlo zaokrouhlení dolů na dvě desetinná místa. Konkrétní rozhodnutí dohledáte v `detail`, nikoli pouze v původní tabulce limitů.
+
+| Indikátor | Dobrý stav | Dobrý stav s výchozí tolerancí |
+|---|---|---|
+| Rozloha | hodnota ≥ limit | nenulová hodnota × 1,05 ≥ limit |
+| Kvalita | hodnota ≤ limit | hodnota × 0,95 ≤ limit |
+
+Chybějící limit znamená `nehodnocen`. Při známém limitu se chybějící kvalita hodnotí jako špatná. Souhrn počítá dobré indikátory s vynecháním `NA`. Dva znamenají `dobrý`, jeden `zhoršený` a nula `špatný`. Proto při chybějícím limitu zkontrolujte i dílčí stavy. Kódy `91T0`, `3140`, `3130` a `8310` mají ve výchozím nastavení celkový stav `nehodnocen`. Varianty `*_TOLER` zůstávají vedle běžného hodnocení.
+
+```r
+# Navazuje na dávku parametrů. Prostorové operace se neopakují.
+base::stopifnot(base::all(batch$log$status == "ok"))
+a <- stanoviste_hodnoceni_inputs
+stav <- stanoviste_hodnoceni(
+  results = batch$results, limits = a$limits, minimisize = a$minimisize,
+  site_context = a$site_context, sdo_ii_sites = a$sdo_ii_sites,
+  return_detail = TRUE
+)
+base::print(stav$detail)
+dplyr::select(stav$result, SITECODE, HABITAT_CODE,
+              CELKOVE_HODNOCENI, CELKOVE_HODNOCENI_TOLER)
+```
+
+### Porovnání období
+
+`stanoviste_load_previous()` čte široké CSV se středníkem, standardně ve Windows-1250, z disku nebo URL včetně odkazu GitHub `blob`. Vyžaduje oba klíče, `ROZLOHA` a `KVALITA`. Opraví některé chybné zápisy `91E0`, chybějící historickou rozlohu přepíše na nulu a odmítne rozdílné řádky se stejným klíčem. Zkontrolujte, zda nula ve vašich datech skutečně vyjadřuje absenci.
+
+`stanoviste_trend_workflow()` přijímá právě jeden historický vstup, objekt `previous_results` nebo cestu `previous_source`. Pokud chybí trojice `CELKOVE_HODNOCENI`, `ROZLOHA_STAV` a `KVALITA_STAV`, příslušné období nejprve vyhodnotí s dodanými limity. U již vyhodnocených dat ponechá původní stavy. V hlavním workflow se při `calculate_trend = NULL` trend zapne dodáním historie.
+
+```r
+# Nahraďte cestu skutečným archivem předchozího období.
+archiv <- "Outputs/Data/stanoviste/results_habitats_24_20250806.csv"
+minule <- stanoviste_load_previous(source = archiv)
+porovnani <- stanoviste_trend_workflow(
+  current_results = stav$result, previous_results = minule,
+  limits = a$limits, minimisize = a$minimisize,
+  site_context = a$site_context, sdo_ii_sites = a$sdo_ii_sites,
+  return_components = TRUE
+)
+base::print(porovnani$trend_detail)
+
+# Alternativa pro nový výpočet včetně trendu a exportu.
+cele <- run_stanoviste_workflow(
+  targets = davka, previous_source = archiv, calculate_trend = TRUE,
+  period_id = "26", assessment_year = 2026L,
+  parallel = TRUE, workers = 2L, parallel_plan = "multisession",
+  output_dir = "Outputs/Test/HOST_26", write_results = TRUE,
+  overwrite = FALSE, return_components = TRUE
+)
+base::print(cele$export)
+```
+
+`stanoviste_trend()` porovnává společné indikátory obou období. Shoda nebo změna včetně ±5 % předchozí hodnoty znamená stabilitu. Mimo toleranci je růst rozlohy zlepšením, růst číselné kvality zhoršením. Například změna z 10 na 10,5 ha je stabilní, pokles číselné hodnoty kvality z 2,0 na 1,8 znamená zlepšení. U ostatních změn mimo toleranci, chybějících hodnot a `TREND_CELKOVE_HODNOCENI` se směr nevyplní. Detail zahrnuje i nespárované klíče, finální tabulka vychází z aktuálních řádků.
+
+## Export a kontroly
+
+`paseky_export()` zapíše do `Outputs/Data/stanoviste/paseky` soubory `paseky_results_YYYYMMDD.csv`, `paseky_results_latest.csv`, `paseky_log_YYYYMMDD.csv` a `paseky_selected_pairs_YYYYMMDD.csv`. Datum řídí `calculation_date`. Při chybách brání exportu výchozí `allow_partial_export = FALSE`. I bezchybný běh nad malou podmnožinou je z pohledu funkce úplný.
+
+Pro oddělený archiv použijte vlastní `output_dir`. Vstupní skript stanovišť tuto změnu automaticky nepřebírá. Po načtení funkcí z `RUN_stanoviste.R` lze pro vlastní cestu použít níže uvedený postup. Původní `config_env` se využije znovu. Předem ověřte existenci cesty, aby nedošlo k načtení náhradních dat.
+
+```r
+soubor <- "Outputs/Test/paseky/paseky_results_latest.csv"
+base::stopifnot(base::file.exists(soubor))
+jine <- load_stanoviste_inputs(
+  repo_root = repo_root, paseky_file = soubor,
+  config_env = stanoviste_inputs$config_env,
+  keep_config_env = TRUE, vmb_by_site = TRUE
+)
+jine_cile <- dplyr::distinct(jine$tables$paseky, SITECODE, HABITAT_CODE)
+z_archivu <- stanoviste_batch(
+  targets = jine_cile, data = jine$data, tables = jine$tables,
+  parallel = FALSE, stop_on_error = TRUE
 )
 ```
 
-# Vstupy hlavního workflow
+`stanoviste_export()` ve výchozím adresáři `Outputs/Data/stanoviste` vrací přehled zapsaných souborů. `period_id` označuje období v pracovních souborech, `assessment_year` rok systémového exportu. Obě hodnoty nastavte při zpětném výpočtu explicitně. Datum zápisu je samostatný údaj.
 
-## *load_stanoviste_inputs()* — `orchestrator/stanoviste_load_inputs.R`
+| Soubor | Použití |
+|---|---|
+| `results_habitats_<období>_<datum>.csv` | Surové hodnoty v širokém tvaru, doporučený archiv pro příští trend |
+| `results_habitats_long_<období>_<datum>.csv` | Dlouhý tvar surových hodnot |
+| Stejný základ širokého souboru s `_evaluated`, `_final` a `_final_long` | Hodnocení, finální výsledek s případným trendem a jeho dlouhý tvar |
+| Přípona `_batch_log.csv` | Stav a případná chyba každé kombinace |
+| `stanoviste_<datum>.xlsx` | Přehled pro kontrolu v tabulkovém procesoru |
+| `n2k_stanoviste_<rok>_<datum>_Windows-1250.csv` a `_UTF-8_part<N>.csv` | Systémové výstupy, UTF-8 standardně po 10 000 řádcích |
 
-Tato funkce propojuje nové workflow se stávající konfigurační vrstvou repozitáře.
+Systémový export mapuje indikátory na `ind_id` a vynechá ty bez identifikátoru. Kódy stavů jsou dobrý 11, zhoršený 12, špatný 13, neznámý 1 a nehodnocen 8. Trend má kódy zlepšující se 2, stabilní 3 a zhoršující se 4. Pro další analýzu zachovejte i širokou tabulku.
 
-Načítá pouze aktuální VMB. Starší VMB1 a VMB2 se v hlavním workflow nepoužívají, protože jsou potřeba pouze při samostatném výpočtu pasek.
+**Před převzetím výsledků** porovnejte klíče proti zadání v obou směrech, zkontrolujte duplicity, chyby a zdroje limitů. `stop_on_error = FALSE` může vést k pokračování jen s úspěšnými řádky. Při `write_results = FALSE` je položka `export` prázdná. Bez trendu se `result` shoduje s `evaluated`.
 
-Připravuje prostorovou vrstvu lokalit, aktuální VMB, hranici ČR a pomocné tabulky potřebné pro jednotlivé výpočetní komponenty.
-
-Mezi hlavní vstupy patří například:
-
-```text
-data$site
-data$vmb
-data$czechia_line
-
-tables$habitat_areas
-tables$minimisize
-tables$red_list_species
-tables$invasive_species
-tables$expansive_species
-tables$paseky
+```r
+klice <- base::c("SITECODE", "HABITAT_CODE")
+base::stopifnot(
+  base::all(cele$batch_log$status == "ok"),
+  base::anyDuplicated(cele$result[klice]) == 0L,
+  base::nrow(dplyr::anti_join(davka, cele$result, by = klice)) == 0L,
+  base::nrow(dplyr::anti_join(cele$result, davka, by = klice)) == 0L
+)
+dplyr::filter(cele$evaluated, base::is.na(ROZLOHA_LIMIT) | base::is.na(KVALITA_LIMIT))
 ```
 
-Zvláštní pozornost věnuje pasekám. Primárně načítá:
-
-```text
-Outputs/Data/stanoviste/paseky/paseky_results_latest.csv
-```
-
-Výsledek pasekového workflow tak vstupuje do hlavního hodnocení jako běžná tabulka. Hlavní workflow už neřeší, z jakých generací VMB byly paseky odvozeny.
-
-Funkce také normalizuje některé názvy sloupců a datové typy, aby výpočetní funkce pracovaly se stabilním rozhraním.
-
-## *stanoviste_validate_inputs()* — `orchestrator/stanoviste_input_validator.R`
-
-Tato funkce validuje vstupy jedné kombinace site × habitat.
-
-Kontroluje:
-
-- strukturu objektu `data`,
-- strukturu objektu `tables`,
-- přítomnost potřebných prostorových objektů,
-- požadované sloupce,
-- dostupnost funkcí *stanoviste_klic()*, *stanoviste_druhy()* a *stanoviste_prostor()*,
-- existenci požadovaného `SITECODE`,
-- kompatibilitu vstupních objektů,
-- přítomnost odpovídajícího záznamu v tabulce pasek.
-
-Jejím účelem je zachytit strukturální chyby vstupů ještě předtím, než začne časově náročný prostorový výpočet.
-
-# Výpočet jedné kombinace stanoviště
-
-## *stanoviste_eval()* — `orchestrator/stanoviste_central_orchestrator.R`
-
-*stanoviste_eval()* je centrální orchestrátor raw výpočtu jedné kombinace `SITECODE × HABITAT_CODE`.
-
-Nejprve spustí *stanoviste_validate_inputs()*.
-
-Následně z `tables$paseky` vybere jeden odpovídající řádek s pasekovými údaji.
-
-Potom samostatně zavolá tři hlavní výpočetní funkce:
-
-- *stanoviste_klic()*
-- *stanoviste_druhy()*
-- *stanoviste_prostor()*
-
-Každá z těchto funkcí musí vrátit právě jeden řádek pro požadovanou kombinaci.
-
-Orchestrátor kontroluje shodu `SITECODE` a `HABITAT_CODE` ve všech dílčích výstupech a následně je spojí do jednoho širokého výsledku.
-
-Při `return_components = TRUE` zachová kromě společného výsledku také samostatný výstup každé výpočetní části.
-
-# Klíčové parametry stanoviště
-
-## *stanoviste_klic()* — `functions/FUN_stanoviste_klicove_parametry.R`
-
-Funkce počítá základní charakteristiky stavu habitatu.
-
-Nejprve provede prostorový průnik aktuálního VMB s hodnocenou lokalitou a vybere požadovaný habitat.
-
-Plocha jednotlivých segmentů je korigována hodnotou `STEJ_PR`, aby se zohlednilo skutečné zastoupení biotopu v mapovaném segmentu.
-
-Do celkové rozlohy stanoviště přidává také `ROZLOHA_PASEKY` z předpočítané pasekové tabulky.
-
-Paseky tedy nejsou pouze pomocným výstupem. Přímo vstupují do výpočtu celkové rozlohy a do jmenovatelů některých dalších parametrů.
-
-Funkce počítá zejména:
-
-- `ROZLOHA`
-- `KVALITA`
-- `TYPICKE_DRUHY`
-- `REPRE`
-- `REPRE_SDF`
-- `CONSERVATION`
-- `DEGREE_OF_CONSERVATION`
-- `MRTVE_DREVO`
-- `KALAMITA_POLOM`
-
-`MRTVE_DREVO` a `KALAMITA_POLOM` se počítají pouze pro lesní habitaty.
-
-Současně se počítají pomocné plošné charakteristiky:
-
-- `RELATIVE_AREA_PERC`
-- `SITE_AREA_PERC`
-- `GOOD_DOC_AREA_HA`
-- `W_AREA_HA`
-- `W_AREA_PERC`
-- `PASEKY_AREA_HA`
-- `PASEKY_AREA_PERC`
-- `DEGRAD_AREA_HA`
-- `DEGRAD_AREA_PERC`
-
-Funkce také sleduje zastoupení segmentů podle období aktualizace VMB:
-
-- `PERC_0`
-- `PERC_1`
-- `PERC_2`
-
-a uchovává datumové charakteristiky mapování:
-
-- `DATE_MIN`
-- `DATE_MAX`
-- `DATE_MEAN`
-- `DATE_MEDIAN`
-
-# Druhové parametry
-
-## *stanoviste_druhy()* — `functions/FUN_stanoviste_druhy.R`
-
-Tato funkce počítá druhové indikátory.
-
-Pracuje s:
-
-- aktuálním VMB,
-- daty druhů červeného seznamu,
-- daty invazních druhů,
-- daty expanzivních druhů,
-- tabulkou pasek.
-
-Celková plocha stanoviště opět zahrnuje plochu předpočítaných pasek. Ta proto vstupuje do jmenovatele některých druhových indikátorů.
-
-Výsledkem jsou numerické parametry:
-
-- `RED_LIST`
-- `INVASIVE`
-- `EXPANSIVE`
-
-a současně textové seznamy nalezených druhů:
-
-- `RED_LIST_SPECIES`
-- `INVASIVE_LIST`
-- `EXPANSIVE_LIST`
-
-`RED_LIST` je skóre odvozené z počtu druhů červeného seznamu vzhledem k velikosti habitatu.
-
-`INVASIVE` vyjadřuje podíl plochy zasažené invazními druhy.
-
-`EXPANSIVE` obdobně charakterizuje expanzivní druhy.
-
-Pro některé habitaty jsou v kódu zachovány konkrétní metodické výjimky. Například `Arrhenatherum elatius` se pro habitat 6510 / T1.1 nepovažuje za invazní druh.
-
-# Prostorové parametry
-
-## *stanoviste_prostor()* — `functions/FUN_stanoviste_prostor.R`
-
-Tato funkce počítá prostorové vlastnosti stanoviště, především minimiareál a mozaikovitost.
-
-### Minimiareál
-
-Při výpočtu minimiareálu propojuje vhodné segmenty do prostorových skupin podle skutečné vzdálenosti maximálně 50 metrů.
-
-Následně zjišťuje, které skupiny splňují požadovaný minimální plošný limit.
-
-Výstupem jsou:
-
-- `MINIMIAREAL`
-- `MINIMIAREAL_JADRA`
-- `MINIMIAREAL_HODNOTA`
-
-`MINIMIAREAL` vyjadřuje podíl plochy stanoviště, která se nachází v dostatečně velkých prostorových celcích.
-
-`MINIMIAREAL_JADRA` udává počet takových celků.
-
-`MINIMIAREAL_HODNOTA` obsahuje použitý plošný limit.
-
-Paseky a degradované segmenty se nezapočítávají do vhodných jader minimiareálu, ale jsou součástí celkové plochy stanoviště ve jmenovateli.
-
-### Mozaikovitost
-
-Funkce počítá vnitřní a vnější mozaikovitost.
-
-Vnitřní mozaika charakterizuje zastoupení nepřírodních biotopů uvnitř segmentů hodnoceného stanoviště.
-
-Vnější mozaika hodnotí návaznost hranice stanoviště na okolní přírodní biotopy.
-
-Speciálně se zohledňuje státní hranice, aby absence zahraničních dat nebyla automaticky považována za nepřírodní okolí.
-
-Výsledkem jsou mimo jiné:
-
-- `MOZAIKA_VNITRNI`
-- `MOZAIKA_VNEJSI`
-- `MOZAIKA_FIN`
-- `VYPLNENOST_MOZAIKA`
-- `PERC_SPAT`
-
-# Batch hlavního výpočtu
-
-## *stanoviste_batch()* — `functions/FUN_stanoviste_batch.R`
-
-Funkce spouští *stanoviste_eval()* pro všechny řádky target tabulky.
-
-Každému targetu přiřadí interní `.target_id`, zachytí případné chyby a sestaví společný log.
-
-Výsledné řádky úspěšných targetů spojí do jedné široké tabulky.
-
-Podporuje sekvenční i paralelní výpočet. Při paralelizaci využívá balíky `future` a `future.apply`.
-
-Pro každý target ukládá:
-
-- `.target_id`
-- `SITECODE`
-- `HABITAT_CODE`
-- `status`
-- `error_message`
-
-Pokud je požadováno `return_components = TRUE`, ukládá také detailní komponenty každé jednotlivé kombinace.
-
-# Hodnocení vypočtených parametrů
-
-## *stanoviste_get_hodnoceni_inputs()* — `orchestrator/stanoviste_hodnoceni_inputs.R`
-
-Tato funkce připravuje pomocné vstupy, které nejsou nutné k samotnému prostorovému výpočtu, ale jsou potřeba pro interpretaci výsledku a systémový export.
-
-Připravuje:
-
-- `limits`
-- `minimisize`
-- `site_context`
-- `sdo_ii_sites`
-- `indicator_lookup`
-- `habitat_lookup`
-
-`site_context` sjednocuje zejména:
-
-- `SITECODE`
-- `oop`
-- `pracoviste`
-
-Tyto informace se následně používají při hodnocení a exportu.
-
-## *stanoviste_hodnoceni()* — `functions/FUN_stanoviste_hodnoceni.R`
-
-Tato funkce převádí raw výsledky na vlastní hodnocení stavu.
-
-Pro celkové hodnocení jsou rozhodující dva klíčové indikátory:
-
-- `ROZLOHA`
-- `KVALITA`
-
-Pro každý z nich funkce dohledá relevantní limit a zdroj tohoto limitu.
-
-Výstup je rozšířen například o:
-
-- `ROZLOHA_LIMIT`
-- `ROZLOHA_ZDROJ`
-- `ROZLOHA_STAV`
-- `KVALITA_LIMIT`
-- `KVALITA_ZDROJ`
-- `KVALITA_STAV`
-
-Paralelně se počítají také varianty stavu s metodickou tolerancí 5 %.
-
-Z těchto dvou klíčových indikátorů se následně odvodí `CELKOVE_HODNOCENI`.
-
-Pokud jsou oba klíčové parametry dobré, je celkový stav `dobrý`.
-
-Pokud je dobrý pouze jeden, je celkový stav `zhoršený`.
-
-Pokud není dobrý ani jeden, je celkový stav `špatný`.
-
-Některé předem definované habitaty jsou označeny jako `nehodnocen`.
-
-Ve výchozím nastavení jde například o:
-
-- `91T0`
-- `3140`
-- `3130`
-- `8310`
-
-# Trendová větev
-
-Trend není součástí samotného prostorového výpočtu stanoviště.
-
-Představuje další vrstvu, která porovnává aktuální výsledek se starším výpočtem.
-
-Historický výsledek může být vytvořen starým workflow i novým workflow. Důležité je, aby obsahoval odpovídající kombinace `SITECODE × HABITAT_CODE` a sledované indikátory.
-
-## *stanoviste_load_previous()* — `functions/FUN_stanoviste_load_previous.R`
-
-Funkce načítá historický široký výsledek.
-
-Podporuje:
-
-- lokální CSV,
-- raw GitHub URL,
-- standardní GitHub `blob` URL.
-
-Historický výstup musí obsahovat minimálně:
-
-- `SITECODE`
-- `HABITAT_CODE`
-- `ROZLOHA`
-- `KVALITA`
-
-Funkce také normalizuje některé historické varianty kódů habitatů, například různé reprezentace kódu `91E0`.
-
-U historické `ROZLOHA` zachovává kompatibilitu se starším workflow a chybějící hodnoty převádí na nulu.
-
-## *stanoviste_trend_workflow()* — `orchestrator/stanoviste_trend_workflow.R`
-
-Tato funkce propojuje historický výsledek s aktuálním výsledkem.
-
-Dokáže přijmout historická data přímo jako objekt `previous_results` nebo je načíst z `previous_source`.
-
-Současně rozpozná, zda aktuální a historická data už obsahují vyhodnocení stavu.
-
-Za vyhodnocený dataset považuje takový, který již obsahuje například:
-
-- `CELKOVE_HODNOCENI`
-- `ROZLOHA_STAV`
-- `KVALITA_STAV`
-
-Pokud některý vstup ještě není vyhodnocený, funkce pro něj nejprve zavolá *stanoviste_hodnoceni()*.
-
-Díky tomu lze porovnávat například:
-
-- nový current se starým historickým raw CSV,
-- nový current s previous vytvořeným novým workflow,
-- dva již vyhodnocené wide datasety.
-
-Teprve po sjednocení obou období se volá *stanoviste_trend()*.
-
-## *stanoviste_trend()* — `functions/FUN_stanoviste_trend.R`
-
-Funkce porovnává hodnoty jednotlivých indikátorů mezi aktuálním a předchozím obdobím.
-
-### Rozloha
-
-Pro `ROZLOHA` platí:
-
-- změna do ±5 % → `stabilní`
-- pokles větší než 5 % → `zhoršující se`
-- růst větší než 5 % → `zlepšující se`
-
-### Kvalita
-
-U `KVALITA` je interpretace směru opačná, protože vyšší číselná hodnota znamená horší stav.
-
-Proto platí:
-
-- změna do ±5 % → `stabilní`
-- růst větší než 5 % → `zhoršující se`
-- pokles větší než 5 % → `zlepšující se`
-
-### Ostatní indikátory
-
-U ostatních indikátorů původní metodika obecně neurčuje směr zlepšení nebo zhoršení.
-
-Proto je:
-
-- shodná hodnota → `stabilní`
-- numerická změna v toleranci ±5 % → `stabilní`
-- jiná změna → `NA`
-
-Pokud je aktuální nebo historická hodnota `NA`, trend zůstává také `NA`.
-
-### Celkové hodnocení
-
-Trend celkového hodnocení se nevyplňuje.
-
-Sloupec:
-
-```text
-TREND_CELKOVE_HODNOCENI
-```
-
-proto zůstává `NA`.
-
-Tím je zachováno chování původního systémového exportu.
-
-# Export
-
-## *stanoviste_export()* — `io/stanoviste_export.R`
-
-Exportní funkce dostává několik úrovní výsledků současně:
-
-- raw výpočet,
-- vyhodnocený výsledek,
-- finální výsledek po případném doplnění trendu,
-- batch log.
-
-Díky tomu je možné archivovat nejen finální systémový výsledek, ale také mezivýsledky potřebné pro kontrolu a budoucí srovnání.
-
-### Raw výsledek
-
-Obsahuje samotné vypočtené parametry před vyhodnocením stavu.
-
-Typický název:
-
-```text
-results_habitats_<period>_<date>.csv
-```
-
-Tento formát je současně vhodný jako budoucí vstup `previous_results` nebo `previous_source` pro trendovou větev.
-
-### Raw long
-
-Exportuje se také historicky kompatibilní dlouhý formát raw výsledků.
-
-### Evaluated výsledek
-
-Obsahuje raw parametry rozšířené o:
-
-- limity,
-- zdroje limitů,
-- stav `ROZLOHA`,
-- stav `KVALITA`,
-- `CELKOVE_HODNOCENI`.
-
-### Final výsledek
-
-Pokud se počítal trend, obsahuje také sloupce `TREND_*`.
-
-Pokud se trend nepočítal, final výsledek odpovídá evaluated výsledku.
-
-### Final long
-
-Final dataset se ukládá také v dlouhém formátu vhodném pro další zpracování a kontrolu.
-
-### Batch log
-
-Ukládá se rovněž log jednotlivých kombinací site × habitat.
-
-### Systémové exporty
-
-Workflow vytváří také formáty kompatibilní s původním systémovým workflow.
-
-Patří mezi ně například:
-
-```text
-stanoviste_YYYYMMDD.xlsx
-```
-
-a:
-
-```text
-n2k_stanoviste_<rok>_<datum>_Windows-1250.csv
-```
-
-spolu s UTF-8 variantou rozdělenou podle maximální velikosti části:
-
-```text
-n2k_stanoviste_<rok>_<datum>_UTF-8_part1.csv
-n2k_stanoviste_<rok>_<datum>_UTF-8_part2.csv
-...
-```
-
-Při vytváření systémového exportu funkce převádí názvy indikátorů na jejich systémová `ind_id`.
-
-Textové stavy se převádějí na systémové kódy, například:
-
-- `dobrý` → `11`
-- `zhoršený` → `12`
-- `špatný` → `13`
-- `neznámý` → `1`
-- `nehodnocen` → `8`
-
-Trend se obdobně převádí například:
-
-- `zlepšující se` → `2`
-- `stabilní` → `3`
-- `zhoršující se` → `4`
-
-Parametry, které nemají definované systémové `ind_id`, se do systémového N2K CSV nedostanou.
-
-Pokud trend nebyl vypočítán nebo není možné jej určit, zůstává v exportu `NA`.
-
-# Doporučený způsob používání
-
-Pasekové workflow je vhodné spouštět pouze při změně relevantních generací VMB nebo pokud je z jiného důvodu nutné paseky přepočítat.
-
-Jeho hlavním produktem je:
-
-```text
-Outputs/Data/stanoviste/paseky/paseky_results_latest.csv
-```
-
-Tento soubor pak může být opakovaně používán hlavním workflow bez nutnosti znovu načítat a porovnávat starší generace VMB.
-
-Pro kontrolu jedné kombinace pasek je vhodná funkce *run_paseky_once()*.
-
-Pro kompletní přepočet pasek a vytvoření produkční tabulky se používá *run_paseky_workflow()*.
-
-Běžný výpočet stanovišť následně používá `RUN_stanoviste.R`.
-
-Pro kontrolu jedné kombinace site × habitat je nejvhodnější *run_stanoviste_once()*.
-
-Pro kontrolní nebo výpočetní batch bez hodnocení stavu, trendu a exportu je vhodná *run_stanoviste_batch()*.
-
-Pro produkční výpočet se používá *run_stanoviste_workflow()*, protože kromě raw parametrů provede také hodnocení stavu a případný export.
-
-Pokud není potřeba trend, může *run_stanoviste_workflow()* běžet bez historického výsledku.
-
-Pokud je předán `previous_results` nebo `previous_source`, může stejná funkce rozšířit výpočet o trendovou větev.
-
-Tím zůstává jedna hlavní produkční funkce pro aktuální hodnocení i pro hodnocení s časovým srovnáním.
+## Přehled skriptů
+
+Odkazy vedou přímo na zdrojové soubory. Starší samostatné skripty `n2k_*` a `11_n2k_stanoviste_klic.R` ve složce stanovišť se při tomto postupu nespouštějí.
+
+| Část | Skript | Hlavní úloha |
+|---|---|---|
+| Konfigurace | [00_n2k_config.R](../00_config/00_n2k_config.R) | Balíčky, rok, číselníky, vrstvy území a cesty |
+| Konfigurace | [02_n2k_data_druhy.R](../00_config/02_n2k_data_druhy.R) | Druhová část konfigurace načítaná skriptem stanovišť |
+| Konfigurace | [03_n2k_data_stanoviste.R](../00_config/03_n2k_data_stanoviste.R) | Předměty ochrany, hranice, minimiareály, plochy a tři druhové exporty |
+| Konfigurace | [make_wkt_site.R](../00_config/make_wkt_site.R) | `make_wkt_site()` vytváří rozšířenou obálku v S-JTSK |
+| Konfigurace | [load_vmb.R](../00_config/load_vmb.R) | `load_vmb()` vybírá geometrii a atributy podle generace a obálky |
+| Paseky | [RUN_paseky.R](RUN_paseky.R) | `get_paseky_inputs()`, `run_paseky_once()` a `run_paseky_workflow()` řídí vstupy, výpočet a zápis |
+| Paseky | [paseky_load_inputs.R](paseky/paseky_load_inputs.R) | `load_paseky_inputs()` připraví EVL, cíle a funkce pro čtení VMB |
+| Paseky | [paseky_input_validator.R](paseky/paseky_input_validator.R) | `paseky_validate_inputs()` ověřuje klíče a dostupnost EVL |
+| Paseky | [paseky_load_site.R](paseky/paseky_load_site.R) | `load_paseky_site()` vrací čtyři role vrstev ze tří generací VMB |
+| Paseky | [FUN_paseky_batch.R](functions/FUN_paseky_batch.R) | `paseky_batch()` rozdělí práci podle EVL a spojí výsledky s logem |
+| Paseky | [FUN_stanoviste_paseky.R](functions/FUN_stanoviste_paseky.R) | `stanoviste_paseky()` rozliší les a vybere pár za okrsek |
+| Paseky | [FUN_paseky_spat.R](functions/FUN_paseky_spat.R) | `paseky_spat()` počítá průniky, vážené plochy a příznaky pasek a holin |
+| Paseky | [FUN_paseky_sum.R](functions/FUN_paseky_sum.R) | `paseky_sum()` sčítá hektary a počítá různé segmenty |
+| Paseky | [paseky_export.R](paseky/paseky_export.R) | `paseky_export()` ukládá archiv, aktuální tabulku, log a vybrané páry |
+| Paseky | [FUN_paseky_select_pairs.R](functions/FUN_paseky_select_pairs.R) | Starší výběr podle metadat, mimo aktivní běh |
+| Stanoviště | [RUN_stanoviste.R](RUN_stanoviste.R) | `run_stanoviste_once()`, `run_stanoviste_batch()` a `run_stanoviste_workflow()` zpřístupní tři úrovně výpočtu |
+| Stanoviště | [stanoviste_load_inputs.R](orchestrator/stanoviste_load_inputs.R) | `load_stanoviste_inputs()` sestaví data, tabulky a manifest, sjednotí sloupce |
+| Stanoviště | [stanoviste_input_validator.R](orchestrator/stanoviste_input_validator.R) | `stanoviste_validate_inputs()` kontroluje funkce, sloupce, lokalitu a řádek pasek |
+| Stanoviště | [FUN_stanoviste_batch.R](functions/FUN_stanoviste_batch.R) | `stanoviste_species_subset()` filtruje body pro dávku, `stanoviste_batch()` řídí zpracování EVL |
+| Stanoviště | [stanoviste_central_orchestrator.R](orchestrator/stanoviste_central_orchestrator.R) | `stanoviste_site_data()`, `stanoviste_vmb_target()` a `stanoviste_eval()` připraví výřez, spustí a spojí bloky |
+| Stanoviště | [FUN_stanoviste_klicove_parametry.R](functions/FUN_stanoviste_klicove_parametry.R) | `stanoviste_klic()` počítá výměry, kvalitu a charakteristiky mapování |
+| Stanoviště | [FUN_stanoviste_druhy.R](functions/FUN_stanoviste_druhy.R) | `stanoviste_druhy()` vyhodnotí nálezy a sestaví seznamy druhů |
+| Stanoviště | [FUN_stanoviste_prostor.R](functions/FUN_stanoviste_prostor.R) | `stanoviste_prostor()` počítá minimiareál, jádra a mozaiku |
+| Hodnocení | [stanoviste_hodnoceni_inputs.R](orchestrator/stanoviste_hodnoceni_inputs.R) | `stanoviste_get_hodnoceni_inputs()` připraví limity, kontext EVL a číselníky |
+| Hodnocení | [FUN_stanoviste_hodnoceni.R](functions/FUN_stanoviste_hodnoceni.R) | `stanoviste_hodnoceni()` určí dílčí a celkový stav včetně tolerance |
+| Hodnocení | [FUN_stanoviste_load_previous.R](functions/FUN_stanoviste_load_previous.R) | `stanoviste_load_previous()` načte a normalizuje historický soubor |
+| Hodnocení | [stanoviste_trend_workflow.R](orchestrator/stanoviste_trend_workflow.R) | `stanoviste_trend_workflow()` připraví obě období a doplní chybějící hodnocení |
+| Hodnocení | [FUN_stanoviste_trend.R](functions/FUN_stanoviste_trend.R) | `stanoviste_trend()` porovná společné indikátory |
+| Hodnocení | [stanoviste_export.R](io/stanoviste_export.R) | `stanoviste_export()` uloží pracovní i systémové výstupy |
+| Testy | [TEST_paseky_vmb_site.R](../../tests/skripty/TEST_paseky_vmb_site.R) | Výřezy VMB pro paseky |
+| Testy | [TEST_stanoviste_vmb_site.R](../../tests/skripty/TEST_stanoviste_vmb_site.R) | Příprava VMB pro stanoviště |
+| Testy | [TEST_NDOP_filtr_druhu.R](../../tests/skripty/TEST_NDOP_filtr_druhu.R) | Předvýběr NDOP a předání bodů procesům na syntetických datech |
+| Testy | [TEST_stanoviste_trend_regression.R](../../tests/skripty/TEST_stanoviste_trend_regression.R) | Regresní kontrola porovnání období |
+| Testy | [TEST_stanoviste_export_regression.R](../../tests/skripty/TEST_stanoviste_export_regression.R) | Regresní kontrola exportních formátů |
+
+## Limitace
+
+### Paměť a doba výpočtu
+
+VMB se čte po lokalitách, ale druhové exporty se nejprve celé načtou do hlavního procesu. Předfiltr NDOP zmenšuje objem dat předávaných procesům až po tomto kroku. Při celorepublikové dávce mohou obálky dohromady obsahovat většinu nálezů. Každý proces pak dostane téměř celou sadu. Zmenšení dávky pomůže omezit objem předávaných bodů, neodstraní paměťovou špičku při prvním importu.
+
+Následující hodnoty pocházejí z dřívějších zkušebních běhů na MetaCentru před zavedením společného předfiltru NDOP. Jde o orientační měření různých úloh. Nelze z nich odvodit zrychlení mezi počty procesů ani garantované minimum paměti pro aktuální verzi.
+
+| Test a fáze | Procesy pro výpočet | Špička PSS | Špička RSS | Čas | Výsledek |
+|---|---:|---:|---:|---:|---|
+| `TEST_VMB_parallel`, paseky, 17 dvojic | 2 | 6,40 GiB | 12,21 GiB | 553 s | Dokončený opakovaný běh |
+| `TEST_VMB_12_EVL_stanoviste_z_exportu`, stanoviště z uložených pasek, 12 EVL | 3 | 15,86 GiB | 22,91 GiB | 579 s | Ukončeno chybou při práci s kódy habitatů. Čas a špičky platí jen do chyby. |
+
+PSS rozděluje sdílenou paměť mezi procesy poměrně. Součet RSS započítá stejné sdílené stránky vícekrát. Při měření na Linuxu sledujte hlavní proces i potomky a zaznamenejte také návratový kód. Při čtení `/proc/<pid>/smaps_rollup` může proces mezitím skončit. Chybějící vzorek nepovažujte za nulovou spotřebu.
+
+Pro počítač s 8 nebo 16 GB začněte sekvenčně na jedné reprezentativní EVL. Změřte zvlášť načtení konfigurace, paseky a stanoviště. Vyzkoušejte i velkou členitou EVL. Další proces přidejte až podle naměřené rezervy. Při nedostatku paměti spusťte obě fáze v oddělených relacích, předejte datovaný export a vypněte `return_components`. Pokud selže už import druhových dat, omezení počtu procesů tuto část nevyřeší.
+
+### Interpretace a reprodukovatelnost
+
+- Ověřte jednotky minimiareálu popsané výše. Pro `9130` má regresní test zkontrolovat skupinu pod 40 ha i přesně na 40 ha.
+- Vnější mozaika vyžaduje skutečný liniový překryv hranic. Posun mezi EVL, VMB a linií ČR může zkrátit započtený státní úsek. Přesah obálky 500 m tento nesoulad neopraví.
+- Ukládejte commit, datum a verze zdrojů, rozsah dostupných nálezů, seznam cílů, výstup `base::sessionInfo()`, nastavení procesů a oba logy. Před vyhodnocením trendu odlište změnu mapování, metodiky nebo přístupových práv od změny stavu v území.
+
+## Napojení na raopkdata
+
+Navržený postup počítá s tím, že `raopkdata` zajistí získání a aktualizaci dat do místní cache. HOST bude pracovat s konkrétní uloženou verzí. Jde o plán dalšího vývoje. Podobu souborů, dostupné vrstvy a možnosti čtení výřezů je ještě potřeba ověřit v síti AOPK.
+
+1. **Ověřit dostupnost.** Na oprávněném účtu zjistit, které generace VMB, nálezy NDOP, hranice, limity a číselníky lze získat. Zapsat formát, vrstvy, názvy a typy sloupců, CRS, datum aktualizace, oprávnění a způsob obnovy cache. U nedostupných zdrojů zachovat lokální vstup.
+2. **Oddělit stažení od výpočtu.** Připravit cache jednou před spuštěním procesů. Do manifestu uložit cestu, identifikátor verze, datum a rozsah dat. Procesům předat cesty pro čtení. Citlivé nálezy i přístupové údaje ponechat mimo Git.
+3. **Zachovat rozhraní HOST.** V `R/00_config` namapovat zdroje na současné objekty `data` a `tables`. Ověřit textové kódy, identifikátory segmentů, zastoupení, jednotky ploch, data mapování, `DATUM_OD`, `NEGATIVNI` a `POKRYVN`. U VMB zachovat lokální čtení geometrií i odpovídajících atributů. Odstranit závislost načítání VMB na historických CSV pasek, jakmile bude jejich náhrada ověřena.
+4. **Omezit čtení NDOP už na disku.** Ověřit prostorový filtr nad cache. Pokud formát výřezy nepodporuje, zvážit jednorázovou přípravu lokální vrstvy s prostorovým indexem. Body číst pro jednotlivou EVL nebo malou dávku a ponechat přesný průnik i časový filtr v `stanoviste_druhy()`. Načítání všech tří CSV v `03_n2k_data_stanoviste.R` je třeba oddělit od společné přípravy pasek.
+5. **Porovnat obě datové cesty.** Pro stejné verze dat a oprávnění ověřit počty a identifikátory bodů i segmentů, vybrané páry, výměry, seznamy druhů, stavy a exporty. Zařadit lesní i nelesní cíle, vícedílnou a příhraniční EVL, překryvy obálek a `91E0`. Opakovat sekvenčně a se dvěma i třemi procesy. Zaznamenat PSS, RSS a čas zvlášť při vytváření cache a při opakovaném čtení.
+
+Za ověřené lze napojení považovat po vysvětlení všech rozdílů ve výsledcích a po úspěšném opakování běhu ze stejné uložené verze bez nového stahování.
