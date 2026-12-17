@@ -1,12 +1,10 @@
 # HOST | Hodnocení přírodních stanovišť v EVL
 
-> **Před interpretací výsledků ověřte jednotky minimiareálu.** U běžných habitatů může dvojí převod plochy změnit počet jader i podíl vyhovující plochy. Viz [výpočet a příklad pro 9130](#minimiareál-a-mozaika).
-
 Výpočet odpovídá na dvě otázky. Jakou rozlohu a vlastnosti má dané stanoviště v evropsky významné lokalitě (EVL)? Splňují rozloha a kvalita stanovené cílové hodnoty? První odpověď najdete v `raw`, druhou v `evaluated`. Pokud přidáte předchozí období, `result` obsahuje i trend.
 
 Jednotkou výpočtu je **jedna dvojice `SITECODE × HABITAT_CODE`**. Vstupní tabulka `targets` má pro každou dvojici jeden řádek. Oba sloupce uchovávejte jako text, zejména kvůli kódům jako `91E0` a `40A0`. Používejte kódy z dat bez dodatečných značek prioritních stanovišť.
 
-Dokumentace popisuje implementaci podle [commitu 41c0b98](https://github.com/zbubster/host_naturecz_fork/tree/41c0b98b0c4f7868234a05b1fcf0e2b52651be92). Týká se hodnocení stanovišť včetně druhových indikátorů. Samostatné hodnocení živočichů a rostlin v `R/02_druhy` má vlastní postup.
+Dokumentace popisuje implementaci podle [commitu 41c0b98](https://github.com/zbubster/host_naturecz_fork/tree/41c0b98b0c4f7868234a05b1fcf0e2b52651be92) a [opravu jednotek minimiareálu 1bf5465](https://github.com/zbubster/host_naturecz_fork/commit/1bf5465a9310880cb85c50d1398dbd4ab77cc7f0). Týká se hodnocení stanovišť včetně druhových indikátorů. Samostatné hodnocení živočichů a rostlin v `R/02_druhy` má vlastní postup.
 
 ## Jak vybrat způsob spuštění
 
@@ -217,10 +215,14 @@ druhy <- stanoviste_druhy(
 )
 dplyr::select(druhy, INVASIVE, INVASIVE_LIST)
 
+# Při přímém volání připravíme kopii v m². V tab$minimisize zůstanou ha.
+minimisize_m2 <- tab$minimisize |>
+  dplyr::mutate(MINIMISIZE = MINIMISIZE * 10000)
+
 prostor <- stanoviste_prostor(
   hab_code = h, site_code = s, vmb = d$vmb, vmb_target = v,
   site = d$site, site_geom = g, paseky = pas,
-  minimisize = tab$minimisize, czechia_line = d$czechia_line
+  minimisize = minimisize_m2, czechia_line = d$czechia_line
 )
 dplyr::select(prostor, MINIMIAREAL, MINIMIAREAL_JADRA, MOZAIKA_FIN)
 ```
@@ -260,7 +262,33 @@ Pro poslední dvě skupiny musí datum začátku nálezu `DATUM_OD` dosáhnout a
 - **Vnější mozaika.** Hranice se odvodí až po sjednocení cílových ploch se známým `FSB_EVAL` odlišným od X. V okolí do 500 m se vyloučí chybějící FSB, X, `-`, `-1`, stejný habitat a vlastní identifikátory segmentů. Přírodní soused s `HABITAT = NA` zůstává. Sjednocení sousedů brání opakovanému zápočtu téhož kontaktu. `MOZAIKA_VNEJSI` je 100 × délka kontaktu s přírodními sousedy / (celkový obvod − délka souběhu se státní hranicí). Výsledek je omezen na 0–100 %. Bez známého obvodu je `NA`.
 - **Výběr výsledku.** `PERC_SPAT` udává procento plochy s dostupným `FSB_EVAL` odlišným od X. Při alespoň 25 % se do `MOZAIKA_FIN` převezme vnější mozaika, pod touto mezí vnitřní. Při neznámém podílu je výsledek `NA`.
 
-> **Pozor na jednotky minimiareálu.** [Konfigurace](../00_config/03_n2k_data_stanoviste.R) agreguje `MINIMISIZE` za habitat a dělí hodnotu 10 000. [Prostorová funkce](functions/FUN_stanoviste_prostor.R) přebírá výsledek jako m² a při výpisu v ha dělí znovu. Pro `9130` má [zdrojové CSV](../../Data/Input/minimisize.csv) 400 000 m², tedy 40 ha. Standardní cesta tak porovnává plochu skupiny s 40 m² a vrací `MINIMIAREAL_HODNOTA = 0,004` ha. Pevné biotopové výjimky touto cestou neprocházejí. Před interpretací ověřte práh, počet jader a procento. Pro opravu je třeba oddělit jednotky prostorového výpočtu od limitů hodnocení v ha a doplnit regresní test. Změna společné tabulky by ovlivnila obě části.
+#### Jednotky minimiareálu a kontrola výpočtu
+
+| Krok | Jednotka | Příklad pro `9130` (L5.1) |
+|---|---|---:|
+| [Zdrojová tabulka](../../Data/Input/minimisize.csv) | m² | 400 000 |
+| [Konfigurace](../00_config/03_n2k_data_stanoviste.R) vybere maximum za habitat a vydělí ho 10 000 | ha | 40 |
+| `tables$minimisize` a vstup pro `stanoviste_hodnoceni()` | ha | 40 |
+| `stanoviste_eval()` po opravě vynásobí hodnotu 10 000 pouze při předání do [stanoviste_prostor()](functions/FUN_stanoviste_prostor.R) | m² | 400 000 |
+| Výstup `MINIMIAREAL_HODNOTA` | ha | 40 |
+
+**Převod proveďte jen jednou.** Při běhu přes opravený orchestrátor ponechte vstupní tabulku v ha. Při přímém volání `stanoviste_prostor()` použijte kopii v m² jako v příkladu výše. Hodnoty přímo ze zdrojového CSV a pevné biotopové výjimky už jsou v m².
+
+[Regresní test](../../tests/skripty/TEST_minimiareal_jednotky.R) porovnává výstup orchestrátoru s přímým výpočtem nad prahem ze zdrojového CSV. Používá skutečný výraz z konfigurace a syntetické segmenty se 100% zastoupením. Nepotřebuje přístup do sítě AOPK. Spusťte ho z kořene projektu ve verzi, která obsahuje test i opravu.
+
+```r
+base::source("tests/skripty/TEST_minimiareal_jednotky.R", encoding = "UTF-8")
+```
+
+| Plocha jediného segmentu | Očekávaný počet jader | Očekávaný podíl |
+|---:|---:|---:|
+| 39 m² | 0 | 0 % |
+| 40 m² | 0 | 0 % |
+| 39,96 ha | 0 | 0 % |
+| 40 ha | 1 | 100 % |
+| 40,04 ha | 1 | 100 % |
+
+Při ověření opravy na MetaCentru prošlo všech deset porovnání (pět ploch pro každou cestu). Obě cesty vrátily práh 40 ha. Před opravou předával orchestrátor hodnotu 40 v ha jako 40 m² a vykazoval práh 0,004 ha. Proto už jediný segment o 40 m² chybně vytvořil jádro.
 
 ## Hodnocení a trend
 
@@ -405,6 +433,7 @@ Odkazy vedou přímo na zdrojové soubory. Starší samostatné skripty `n2k_*` 
 | Hodnocení | [FUN_stanoviste_trend.R](functions/FUN_stanoviste_trend.R) | `stanoviste_trend()` porovná společné indikátory |
 | Hodnocení | [stanoviste_export.R](io/stanoviste_export.R) | `stanoviste_export()` uloží pracovní i systémové výstupy |
 | Testy | [TEST_paseky_vmb_site.R](../../tests/skripty/TEST_paseky_vmb_site.R) | Výřezy VMB pro paseky |
+| Testy | [TEST_minimiareal_jednotky.R](../../tests/skripty/TEST_minimiareal_jednotky.R) | Kontrola jednotek, počtu jader a podílu plochy na obou stranách prahu pro `9130` |
 | Testy | [TEST_stanoviste_vmb_site.R](../../tests/skripty/TEST_stanoviste_vmb_site.R) | Příprava VMB pro stanoviště |
 | Testy | [TEST_NDOP_filtr_druhu.R](../../tests/skripty/TEST_NDOP_filtr_druhu.R) | Předvýběr NDOP a předání bodů procesům na syntetických datech |
 | Testy | [TEST_stanoviste_trend_regression.R](../../tests/skripty/TEST_stanoviste_trend_regression.R) | Regresní kontrola porovnání období |
@@ -429,7 +458,7 @@ Pro počítač s 8 nebo 16 GB začněte sekvenčně na jedné reprezentativní E
 
 ### Interpretace a reprodukovatelnost
 
-- Ověřte jednotky minimiareálu popsané výše. Pro `9130` má regresní test zkontrolovat skupinu pod 40 ha i přesně na 40 ha.
+- U výsledků vypočtených před opravou jednotek přepočítejte `MINIMIAREAL`, `MINIMIAREAL_JADRA` a `MINIMIAREAL_HODNOTA` pro habitaty využívající práh z konfigurace. Pouhé přenásobení vykázaného prahu neopraví výběr jader. Při porovnání období použijte stejnou opravu pro obě období.
 - Vnější mozaika vyžaduje skutečný liniový překryv hranic. Posun mezi EVL, VMB a linií ČR může zkrátit započtený státní úsek. Přesah obálky 500 m tento nesoulad neopraví.
 - Ukládejte commit, datum a verze zdrojů, rozsah dostupných nálezů, seznam cílů, výstup `base::sessionInfo()`, nastavení procesů a oba logy. Před vyhodnocením trendu odlište změnu mapování, metodiky nebo přístupových práv od změny stavu v území.
 
